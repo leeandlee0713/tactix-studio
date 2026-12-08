@@ -219,13 +219,18 @@ export class FormationImputer implements Imputer {
     const taken = new Set(inp.observed.map((p) => p.slot ?? -1).filter((s) => s >= 0));
     const unknown = inp.observed.map((p, i) => ((p.slot ?? -1) < 0 ? i : -1)).filter((i) => i >= 0);
     if (unknown.length) {
-      const free = anchors.map((_, s) => s).filter((s) => !taken.has(s));
+      // a goalkeeper can only take slot 0, an outfield player never does
       const priorPts = anchors.map((a, s) => (s === 0 ? gkPoint(ballT) : blockPoint(prior, a)));
-      const got = assignSlots(unknown.map((i) => obsT[i]), priorPts, free);
-      unknown.forEach((i, k) => {
-        inp.observed[i].slot = got[k];
-        if (got[k] >= 0) inp.observed[i].position = tmpl[got[k]][0];
-      });
+      const gkI = unknown.filter((i) => inp.observed[i].role === 'GK');
+      const outI = unknown.filter((i) => inp.observed[i].role !== 'GK');
+      const free = anchors.map((_, s) => s).filter((s) => s > 0 && !taken.has(s));
+      const got = assignSlots(outI.map((i) => obsT[i]), priorPts, free);
+      const pairs: Array<[number, number]> = outI.map((i, k) => [i, got[k]]);
+      gkI.forEach((i, k) => pairs.push([i, k === 0 && !taken.has(0) ? 0 : -1]));
+      for (const [i, s] of pairs) {
+        inp.observed[i].slot = s;
+        if (s >= 0) inp.observed[i].position = tmpl[s][0];
+      }
     }
 
     // fit the outfield block to what we see

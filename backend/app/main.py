@@ -6,6 +6,7 @@ import inspect
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.broadcast import router as broadcast_router
 from app.api.jobs import router as jobs_router
 from app.api.projects import router as projects_router
 from app.api.ws import router as ws_router
@@ -40,6 +41,7 @@ async def private_network_access_header(request: Request, call_next) -> Response
     return response
 
 
+app.include_router(broadcast_router)
 app.include_router(jobs_router)
 app.include_router(projects_router)
 app.include_router(ws_router)
