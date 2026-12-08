@@ -60,6 +60,7 @@ export const VideoWorkspace: React.FC = () => {
     tracks,
     framesMeta,
     currentTime,
+    videoTimeScale,
     duration,
     playing,
     playbackRate,
@@ -92,11 +93,13 @@ export const VideoWorkspace: React.FC = () => {
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (Math.abs(v.currentTime - currentTime) > 0.25) v.currentTime = currentTime;
-    v.playbackRate = playbackRate;
+    // a YouTube capture recorded at 2x runs at half the match time (videoTimeScale 0.5)
+    const vt = currentTime * videoTimeScale;
+    if (Math.abs(v.currentTime - vt) > 0.25 * videoTimeScale) v.currentTime = vt;
+    v.playbackRate = playbackRate * videoTimeScale;
     if (playing && !freezeFrame) v.play().catch(() => {});
     else v.pause();
-  }, [currentTime, playing, playbackRate, freezeFrame]);
+  }, [currentTime, playing, playbackRate, freezeFrame, videoTimeScale]);
 
   // The server can only stream the video once the job has finished downloading it
   const videoReady = !jobStatus || ['done', 'needs_calibration'].includes(jobStatus.stage);

@@ -87,8 +87,38 @@ export async function analyzeVideoInBrowser(
     if (idx % 8 === 0) await new Promise((r) => setTimeout(r, 0));
   }
 
+  const res = finishBrowserAnalysis(observations, vw, vh, {
+    filename: file.name,
+    durationSec: duration,
+    analysedSec: maxDuration,
+    sampleFps,
+    youtube: null,
+    onProgress,
+  });
+  return { videoUrl, ...res };
+}
+
+export interface FinishMeta {
+  filename: string;
+  durationSec: number;
+  analysedSec: number;
+  sampleFps: number;
+  youtube: { url: string; start_sec: number; end_sec: number } | null;
+  onProgress?: (p: BrowserVisionProgress) => void;
+}
+
+/** Camera model, tracks, project state and metrics from per-frame observations (file or live capture). */
+export function finishBrowserAnalysis(
+  observations: FrameObservation[],
+  vw: number,
+  vh: number,
+  meta: FinishMeta,
+): { projectState: any; metrics: any; tracks: TrackRow[]; frames: FrameMetaRow[]; summary: BrowserVisionSummary } {
+  const { onProgress, sampleFps } = meta;
+  const duration = meta.durationSec;
+  const maxDuration = meta.analysedSec;
+  const file = { name: meta.filename };
   onProgress?.({ stage: 'camera', progress: 0.87, message: '카메라 움직임 맞추는 중' });
-  await new Promise((r) => setTimeout(r, 0));
   const clip = buildClip(observations, vw, vh);
   const tracks: TrackRow[] = clip.tracks;
   const frames: FrameMetaRow[] = clip.frames;
@@ -99,9 +129,9 @@ export async function analyzeVideoInBrowser(
     schema_version: '2.1.0',
     project_id: `local-${Date.now()}`,
     source: {
-      type: 'local',
-      youtube: null,
-      local: { filename: file.name, path_hint: file.name },
+      type: meta.youtube ? 'youtube' : 'local',
+      youtube: meta.youtube,
+      local: meta.youtube ? null : { filename: file.name, path_hint: file.name },
       dataset: null,
       fingerprint: {
         duration_sec: Number(duration.toFixed(3)),
@@ -133,7 +163,6 @@ export async function analyzeVideoInBrowser(
   onProgress?.({ stage: 'done', progress: 1.0, message: '분석 완료' });
 
   return {
-    videoUrl,
     projectState,
     metrics,
     tracks: enrichedTracks,

@@ -8,6 +8,8 @@ import { MetricsPanel } from './components/MetricsPanel';
 import { RosterEditor } from './components/RosterEditor';
 import { TacticalBoard } from './components/TacticalBoard';
 import { TeamSetupModal } from './components/TeamSetupModal';
+import { YoutubeCaptureModal } from './components/YoutubeCaptureModal';
+import { parseStartFromUrl } from './engine/youtubeCapture';
 import { TimelineEditor } from './components/TimelineEditor';
 import { VideoWorkspace } from './components/VideoWorkspace';
 import { analyzeVideoInBrowser } from './engine/browserVision';
@@ -76,6 +78,8 @@ export const App: React.FC = () => {
   const [backendDraft, setBackendDraft] = useState(getSavedBackendUrl());
   const [connTestMsg, setConnTestMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ytCapture, setYtCapture] = useState<{ url: string; start: number; end: number } | null>(null);
+  const lastYtRef = React.useRef<{ url: string; start: number; end: number } | null>(null);
 
   // Restore the last project, or open the 4-4-2 example on the first visit
   useEffect(() => {
@@ -188,7 +192,15 @@ export const App: React.FC = () => {
           await onFinished(st.stage);
         } else if (st.stage === 'error' || st.stage === 'cancelled') {
           window.clearInterval(timer);
-          setNotice({ text: friendlyJobError(st.message || st.error), tone: 'error' });
+          const msg = st.message || st.error || '';
+          if (lastYtRef.current && /confirm you.?re not a bot|sign in|cookies|403|429|yt-dlp|youtube/i.test(msg)) {
+            // the server could not fetch the link: do it in this browser instead
+            setNotice({ text: '분석 서버가 유튜브에서 영상을 받지 못해 이 브라우저에서 재생하며 분석해요.', tone: 'warn' });
+            setYtCapture(lastYtRef.current);
+            lastYtRef.current = null;
+          } else {
+            setNotice({ text: friendlyJobError(msg), tone: 'error' });
+          }
         }
       } catch {
         // retry on next tick
@@ -268,28 +280,23 @@ export const App: React.FC = () => {
 
   const handleYoutube = async () => {
     if (!ytUrl.trim()) return;
+    if (!ytEnd || ytEnd <= ytStart) {
+      setNotice({ text: '끝 시간을 시작 시간보다 뒤로 넣어 주세요.', tone: 'warn' });
+      return;
+    }
     if (!useProjectStore.getState().backendUrl) {
-      // the online server sleeps when nobody uses it: give it time to wake up
-      setNotice({ text: '분석 서버를 깨우는 중이에요. 처음엔 30초쯤 걸릴 수 있어요.' });
-      let found = await findServer({ includeLocal: true });
-      for (let k = 0; !found && onlineServerUrl() && k < 4; k += 1) {
-        await new Promise((r) => setTimeout(r, 5000));
-        found = await findServer();
-      }
-      if (!found) {
-        setNotice({
-          text: '지금 연결되는 분석 서버가 없어 유튜브 링크를 받을 수 없어요. 영상 파일을 올리면 이 브라우저에서 바로 분석해요.',
-          tone: 'warn',
-        });
-        return;
-      }
+      // No server: play the link in the page and analyse the tab capture (works on any computer)
+      setYtCapture({ url: ytUrl.trim(), start: ytStart, end: ytEnd });
+      return;
     }
     setNotice({ text: '유튜브에서 구간을 받는 중' });
     try {
+      lastYtRef.current = { url: ytUrl.trim(), start: ytStart, end: ytEnd };
       const res = await api.startYoutube(ytUrl.trim(), ytStart, ytEnd);
       useProjectStore.setState({ jobId: res.job_id, jobStatus: { stage: res.stage, progress: 0.02 } });
     } catch (err: any) {
-      setNotice({ text: `유튜브 영상을 받지 못했어요: ${err.message}`, tone: 'error' });
+      setNotice({ text: '분석 서버에 보내지 못해 이 브라우저에서 재생하며 분석해요.', tone: 'warn' });
+      setYtCapture({ url: ytUrl.trim(), start: ytStart, end: ytEnd });
     }
   };
 
@@ -410,7 +417,7 @@ export const App: React.FC = () => {
               </button>
             </div>
             <p className="text-[13px] leading-relaxed text-ink-2">
-              접속하면 분석 서버를 자동으로 찾아 연결해요. 온라인 서버, 내 컴퓨터 서버 순서로 찾고, 둘 다 없으면 이 브라우저 안에서 분석해요. 영상 올리기, 전술판, 분석 인사이트는 어느 쪽이든 똑같이 쓸 수 있어요.
+              접속하면 분석 서버를 자동으로 찾아 연결해요. 온라인 서버, 내 컴퓨터 서버 순서로 찾고, 둘 다 없으면 이 브라우저 안에서 분석해요. 유튜브 링크도 서버 없이, 사이트 안에서 재생하며 분석해요. 어느 컴퓨터에서든 같은 기능을 쓸 수 있어요.
             </p>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border border-line px-3 py-2.5 text-[13px]">
               <dt className="text-muted">지금</dt>
@@ -511,7 +518,15 @@ export const App: React.FC = () => {
         <span className="pl-1 text-[13px] text-ink-2">유튜브 링크로 분석</span>
         <input
           value={ytUrl}
-          onChange={(e) => setYtUrl(e.target.value)}
+          onChange={(e) => {
+            setYtUrl(e.target.value);
+            // a link copied at a moment (t=1m30s) starts the segment there
+            const t0 = parseStartFromUrl(e.target.value);
+            if (t0 !== null && ytStart === 0) {
+              setYtStart(t0);
+              setYtEnd(t0 + 300);
+            }
+          }}
           placeholder="https://youtu.be/…"
           className="field h-8 min-w-[220px] flex-1"
           aria-label="유튜브 링크"
@@ -571,6 +586,36 @@ export const App: React.FC = () => {
       </div>
 
       <TeamSetupModal />
+
+      {ytCapture && (
+        <YoutubeCaptureModal
+          url={ytCapture.url}
+          startSec={ytCapture.start}
+          endSec={ytCapture.end}
+          onClose={() => {
+            setYtCapture(null);
+            setJobStatus(null);
+          }}
+          onProgress={(p) => setJobStatus(p ? { stage: p.stage, progress: p.progress, message: p.message } : null)}
+          onDone={(res) => {
+            setYtCapture(null);
+            setLocalVideoUrl(res.videoUrl, res.videoTimeScale);
+            setJobLoaded(null, res.metrics, res.projectState, res.tracks, res.frames);
+            setAnalysisSummary(res.summary);
+            const pal = res.projectState?.team_setup?.palette;
+            if (pal?.team_a && pal?.team_b) {
+              setTeamPrompt({
+                source: 'browser',
+                teams: [
+                  { key: 'team_a', hex: pal.team_a.hex, share: pal.team_a.share },
+                  { key: 'team_b', hex: pal.team_b.hex, share: pal.team_b.share },
+                ],
+              });
+            }
+            setNotice({ text: '유튜브 구간 분석이 끝났어요. 영상 위 선과 점이 실제 선수와 맞는지 확인해 보세요.' });
+          }}
+        />
+      )}
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <div className="flex flex-col gap-3 lg:col-span-7">

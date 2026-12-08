@@ -55,6 +55,8 @@ interface ProjectStore {
   tracks: TrackRow[];
   framesMeta: FrameMetaRow[];
   localVideoUrl: string | null;
+  /** seconds of the local video per match second (a YouTube capture recorded at 2x is 0.5) */
+  videoTimeScale: number;
   /** the server in use right now ('' = analysis runs in this browser) */
   backendUrl: string;
   serverKind: ServerKind | null;
@@ -93,7 +95,7 @@ interface ProjectStore {
   setBoardOrientation: (o: 'landscape' | 'portrait') => void;
   setAnalysisSummary: (s: ProjectStore['analysisSummary']) => void;
   setActiveServer: (url: string, kind: ServerKind | null) => void;
-  setLocalVideoUrl: (url: string | null) => void;
+  setLocalVideoUrl: (url: string | null, videoTimeScale?: number) => void;
   setJobLoaded: (jobId: string | null, metrics: any, projectState: any, tracks: TrackRow[], framesMeta?: FrameMetaRow[]) => void;
   loadDemoLocal: (formation?: FormationName) => { metrics: any; projectState: any };
   recalculateLocal: (patch?: Record<string, any>) => any;
@@ -124,6 +126,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   tracks: [],
   framesMeta: [],
   localVideoUrl: null,
+  videoTimeScale: 1,
   backendUrl: '',
   serverKind: null,
   currentTime: 0,
@@ -208,7 +211,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({ backendUrl: url.trim().replace(/\/+$/, ''), serverKind: url ? kind : null });
   },
 
-  setLocalVideoUrl: (localVideoUrl) => {
+  setLocalVideoUrl: (localVideoUrl, videoTimeScale = 1) => {
     const prev = get().localVideoUrl;
     if (prev && prev !== localVideoUrl && prev.startsWith('blob:')) {
       try {
@@ -217,7 +220,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         // ignore
       }
     }
-    set({ localVideoUrl });
+    set({ localVideoUrl, videoTimeScale });
   },
 
   setJobLoaded: (jobId, metrics, projectState, tracks, framesMeta) => {
