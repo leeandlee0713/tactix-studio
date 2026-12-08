@@ -8,6 +8,7 @@ import { tokens } from '../theme/tokens';
 export const VideoWorkspace: React.FC = () => {
   const {
     jobId,
+    jobStatus,
     backendUrl,
     localVideoUrl,
     projectState,
@@ -121,7 +122,12 @@ export const VideoWorkspace: React.FC = () => {
     }
   };
 
-  const videoSrc = localVideoUrl || (backendUrl && jobId && projectState?.source?.type !== 'dataset' ? `${backendUrl}/api/jobs/${jobId}/video` : null);
+  const videoReady = !jobStatus || ['done', 'needs_calibration'].includes(jobStatus.stage);
+  const videoSrc =
+    localVideoUrl ||
+    (backendUrl && jobId && videoReady && projectState?.source?.type !== 'dataset'
+      ? `${backendUrl}/api/jobs/${jobId}/video`
+      : null);
 
   return (
     <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 flex flex-col gap-3">
@@ -164,7 +170,7 @@ export const VideoWorkspace: React.FC = () => {
 
       <div className="relative w-full aspect-video max-w-[640px] mx-auto bg-[#070b16] rounded-xl overflow-hidden border border-[#1b2740]">
         {videoSrc ? (
-          <video ref={videoRef} src={videoSrc} className="w-full h-full object-contain" muted playsInline />
+          <video key={videoSrc} ref={videoRef} src={videoSrc} className="w-full h-full object-contain" muted playsInline />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-xs text-[#8f9bb3]">
             클릭하여 텔레스트레이션 레이어를 배치하세요 (현재 시각 {currentTime.toFixed(1)}s)
