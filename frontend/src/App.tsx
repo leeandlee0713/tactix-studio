@@ -6,24 +6,57 @@ import { RosterEditor } from './components/RosterEditor';
 import { TacticalBoard } from './components/TacticalBoard';
 import { TimelineEditor } from './components/TimelineEditor';
 import { VideoWorkspace } from './components/VideoWorkspace';
+import { analyzeVideoInBrowser } from './engine/browserVision';
+import type { FormationName } from './engine/synthetic';
 import { useProjectStore } from './store/projectStore';
 
 export const App: React.FC = () => {
-  const { jobId, jobStatus, projectState, setJobLoaded, setJobStatus, serializeProjectState, restoreProjectState } =
-    useProjectStore();
+  const {
+    jobId,
+    jobStatus,
+    backendUrl,
+    projectState,
+    setBackendUrl,
+    setLocalVideoUrl,
+    setJobLoaded,
+    loadDemoLocal,
+    setJobStatus,
+    serializeProjectState,
+    restoreProjectState,
+  } = useProjectStore();
 
   const [ytUrl, setYtUrl] = useState('');
   const [ytStart, setYtStart] = useState(0);
   const [ytEnd, setYtEnd] = useState(300);
-  const [demoForm, setDemoForm] = useState('4-4-2');
+  const [demoForm, setDemoForm] = useState<FormationName>('4-4-2');
   const [notice, setNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'roster' | 'calibration'>('roster');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [backendDraft, setBackendDraft] = useState(backendUrl);
 
-  // WebSocket progress subscription when a job is running
+  // Restore last saved project or auto-load default 4-4-2 demo on first visit
   useEffect(() => {
-    if (!jobId || !jobStatus || ['done', 'error', 'cancelled'].includes(jobStatus.stage)) return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/jobs/${jobId}`);
+    if (projectState) return;
+    try {
+      const saved = localStorage.getItem('tactix_last_project_state');
+      if (saved) {
+        const parsed = restoreProjectState(saved);
+        if (parsed?.source?.dataset?.startsWith('demo-')) {
+          setNotice(`이전 작업 복원됨 (${parsed.source.dataset})`);
+          return;
+        }
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    loadDemoLocal('4-4-2', 30);
+  }, [projectState, restoreProjectState, loadDemoLocal]);
+
+  // WebSocket progress subscription when optional backend job is running
+  useEffect(() => {
+    if (!backendUrl || !jobId || !jobStatus || ['done', 'error', 'cancelled'].includes(jobStatus.stage)) return;
+    const wsBase = backendUrl.replace(/^http/i, 'ws');
+    const ws = new WebSocket(`${wsBase}/ws/jobs/${jobId}`);
     ws.onmessage = async (ev) => {
       const msg = JSON.parse(ev.data);
       setJobStatus(msg);
@@ -34,37 +67,62 @@ export const App: React.FC = () => {
       }
     };
     return () => ws.close();
-  }, [jobId, jobStatus?.stage, setJobLoaded, setJobStatus]);
+  }, [backendUrl, jobId, jobStatus?.stage, setJobLoaded, setJobStatus]);
 
   const handleLoadDemo = async () => {
-    setNotice('합성 데이터 데모 불러오는 중...');
-    try {
-      const res = await api.loadDemo(demoForm, 30);
-      const full = await api.getResult(res.job_id);
-      const tr = await api.getTracks(res.job_id);
-      setJobLoaded(res.job_id, full.metrics, full.project_state, tr.tracks);
-      setJobStatus(full.job);
-      setNotice(`데모 (${demoForm}) 로드 완료`);
-    } catch (err: any) {
-      setNotice(`데모 로드 실패: ${err.message}`);
+    if (backendUrl) {
+      setNotice('로컬 백엔드에서 데모 불러오는 중...');
+      try {
+        const res = await api.loadDemo(demoForm, 30);
+        const full = await api.getResult(res.job_id);
+        const tr = await api.getTracks(res.job_id);
+        setJobLoaded(res.job_id, full.metrics, full.project_state, tr.tracks);
+        setJobStatus(full.job);
+        setNotice(`서버 데모 (${demoForm}) 로드 완료`);
+        return;
+      } catch (err: any) {
+        setNotice(`서버 연결 실패 → 브라우저 단독 모드로 실행합니다 (${err.message})`);
+      }
     }
+    loadDemoLocal(demoForm, 30);
+    setNotice(`브라우저 단독 데모 (${demoForm}) 로드 완료`);
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setNotice('영상 업로드 및 분석 시작 중...');
+    if (backendUrl) {
+      setNotice('백엔드 서버로 영상 업로드 및 분석 시작 중...');
+      try {
+        const res = await api.uploadVideo(file);
+        useProjectStore.setState({ jobId: res.job_id, jobStatus: { stage: res.stage, progress: 0.05 } });
+        setNotice(`서버 분석 잡 시작됨 (${res.job_id})`);
+        return;
+      } catch (err: any) {
+        setNotice(`서버 업로드 실패 → 브라우저 단독 분석으로 전환 (${err.message})`);
+      }
+    }
+    setNotice('브라우저 내장 CV 엔진으로 영상 분석 중 (서버 불필요)...');
     try {
-      const res = await api.uploadVideo(file);
-      useProjectStore.setState({ jobId: res.job_id, jobStatus: { stage: res.stage, progress: 0.05 } });
-      setNotice(`잡 시작됨 (${res.job_id})`);
+      const res = await analyzeVideoInBrowser(file, (p) => {
+        setJobStatus({ stage: p.stage, progress: p.progress, message: p.message });
+      });
+      setLocalVideoUrl(res.videoUrl);
+      setJobLoaded(null, res.metrics, res.projectState, res.tracks, res.frames);
+      setNotice(`브라우저 영상 분석 완료: ${file.name}`);
     } catch (err: any) {
-      setNotice(`업로드 실패: ${err.message}`);
+      setNotice(`영상 분석 오류: ${err.message}`);
     }
   };
 
   const handleYoutube = async () => {
     if (!ytUrl.trim()) return;
+    if (!backendUrl) {
+      setNotice(
+        '단독 웹사이트 모드에서는 브라우저 보안(CORS)상 유튜브 직접 다운로드가 제한됩니다. 로컬 MP4/MOV 파일을 업로드하거나 우측 상단 [설정]에서 로컬 백엔드를 연결해 주세요.',
+      );
+      return;
+    }
     setNotice('유튜브 구간 수집 시작...');
     try {
       const res = await api.startYoutube(ytUrl.trim(), ytStart, ytEnd);
@@ -90,12 +148,14 @@ export const App: React.FC = () => {
     if (!file) return;
     const text = await file.text();
     const parsed = restoreProjectState(text);
-    try {
-      await api.importProjectState(parsed);
-      setNotice(`프로젝트 복원됨 (${parsed.project_id})`);
-    } catch (err: any) {
-      setNotice(`로컬 상태 복원됨 (서버 동기화 참고: ${err.message})`);
+    if (backendUrl) {
+      try {
+        await api.importProjectState(parsed);
+      } catch {
+        // ignore if server offline
+      }
     }
+    setNotice(`프로젝트 복원됨 (${parsed.project_id})`);
   };
 
   return (
@@ -103,17 +163,28 @@ export const App: React.FC = () => {
       {/* Header */}
       <header className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-[11px] tracking-[0.25em] text-[#62d6a8] font-semibold">TACTIX STUDIO · v2.2</div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] tracking-[0.25em] text-[#62d6a8] font-semibold">TACTIX STUDIO · v2.2</span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] border ${
+                backendUrl
+                  ? 'border-[#22e1ff]/50 text-[#22e1ff] bg-[#22e1ff]/10'
+                  : 'border-[#62d6a8]/50 text-[#62d6a8] bg-[#62d6a8]/10'
+              }`}
+            >
+              {backendUrl ? '로컬 백엔드 연결됨' : '웹 단독 실행 모드 (서버 불필요)'}
+            </span>
+          </div>
           <h1 className="text-xl font-bold text-[#f3f6fb]">AI 축구 영상 전술분석 &amp; 2D 작전판</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
             value={demoForm}
-            onChange={(e) => setDemoForm(e.target.value)}
+            onChange={(e) => setDemoForm(e.target.value as FormationName)}
             className="px-2.5 py-1.5 rounded-lg bg-[#0e1626] border border-[#1b2740]"
           >
-            {['4-4-2', '4-3-3', '4-2-3-1', '3-5-2'].map((f) => (
+            {(['4-4-2', '4-3-3', '4-2-3-1', '3-5-2'] as FormationName[]).map((f) => (
               <option key={f} value={f}>
                 데모 {f}
               </option>
@@ -144,15 +215,87 @@ export const App: React.FC = () => {
             JSON 불러오기
             <input type="file" accept=".json" onChange={handleImportProjectJson} className="hidden" />
           </label>
+          <button
+            type="button"
+            onClick={() => {
+              setBackendDraft(backendUrl);
+              setSettingsOpen(true);
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[#0e1626] border border-[#1b2740] hover:border-[#62d6a8] text-[#c5cee0]"
+          >
+            설정
+          </button>
         </div>
       </header>
+
+      {/* Settings Modal (like leecord-writer) */}
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-5 max-w-md w-full flex flex-col gap-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[#f3f6fb]">실행 모드 &amp; 백엔드 설정</h2>
+              <button type="button" onClick={() => setSettingsOpen(false)} className="text-[#8f9bb3] hover:text-white">
+                ✕
+              </button>
+            </div>
+            <p className="text-[#c5cee0] leading-relaxed">
+              기본값(비어 있음)은 <strong className="text-[#62d6a8]">100% 브라우저 단독 실행 모드</strong>입니다.
+              서버 설치 없이 정적 웹사이트 하나만으로 데모·로컬 MP4 분석·2D 작전판·지표 재계산·영상 내보내기를 모두 사용할 수 있습니다.
+            </p>
+            <label className="flex flex-col gap-1">
+              <span className="text-[#8f9bb3]">선택적 로컬 FastAPI 백엔드 URL (유튜브 수집 / 90분 대용량용)</span>
+              <input
+                value={backendDraft}
+                onChange={(e) => setBackendDraft(e.target.value)}
+                placeholder="비워 두면 브라우저 단독 모드 (예: http://127.0.0.1:8000)"
+                className="px-3 py-2 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#f3f6fb]"
+              />
+            </label>
+            <div className="flex justify-between items-center pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem('tactix_last_project_state');
+                  setBackendUrl('');
+                  setBackendDraft('');
+                  setSettingsOpen(false);
+                  setNotice('브라우저 단독 모드로 초기화되었습니다.');
+                }}
+                className="px-3 py-1.5 rounded-lg border border-[#ff5d8f]/50 text-[#ff5d8f]"
+              >
+                저장 초기화
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-[#1b2740] text-[#8f9bb3]"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackendUrl(backendDraft);
+                    setSettingsOpen(false);
+                    setNotice(backendDraft.trim() ? `백엔드 연결 설정됨: ${backendDraft.trim()}` : '브라우저 단독 모드로 전환됨');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#22e1ff] text-[#062230] font-bold"
+                >
+                  저장
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* YouTube bar + copyright notice + yt-dlp -U (SPEC 3.3) */}
       <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-3 flex flex-wrap items-center gap-2 text-xs">
         <input
           value={ytUrl}
           onChange={(e) => setYtUrl(e.target.value)}
-          placeholder="유튜브 URL (개인 전술 분석 용도 — 저작권·약관 준수 책임은 사용자에게 있습니다)"
+          placeholder="유튜브 URL (단독 웹 모드에서는 로컬 MP4 업로드 권장 · 백엔드 연결 시 구간 수집 가능)"
           className="flex-1 min-w-[260px] px-3 py-1.5 rounded-lg bg-[#0e1626] border border-[#1b2740]"
         />
         <input
@@ -177,16 +320,18 @@ export const App: React.FC = () => {
         >
           구간 분석
         </button>
-        <button
-          type="button"
-          onClick={async () => {
-            const res = await api.updateYtDlp();
-            setNotice(res.ok ? 'yt-dlp 업데이트 완료' : `yt-dlp 업데이트 참고: ${res.output}`);
-          }}
-          className="px-2.5 py-1.5 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#8f9bb3]"
-        >
-          yt-dlp -U
-        </button>
+        {backendUrl && (
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await api.updateYtDlp();
+              setNotice(res.ok ? 'yt-dlp 업데이트 완료' : `yt-dlp 업데이트 참고: ${res.output}`);
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#8f9bb3]"
+          >
+            yt-dlp -U
+          </button>
+        )}
       </div>
 
       {(notice || (jobStatus && jobStatus.stage !== 'done')) && (

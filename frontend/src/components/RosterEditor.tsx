@@ -5,7 +5,8 @@ import { useProjectStore } from '../store/projectStore';
 import { PositionBadge } from './PositionBadge';
 
 export const RosterEditor: React.FC = () => {
-  const { jobId, metrics, projectState, selectedTeam, setMetrics, setProjectState } = useProjectStore();
+  const { jobId, backendUrl, metrics, projectState, selectedTeam, recalculateLocal, setMetrics, setProjectState } =
+    useProjectStore();
   const [mergeInto, setMergeInto] = useState('');
   const [mergeFrom, setMergeFrom] = useState('');
   const [saving, setSaving] = useState(false);
@@ -14,13 +15,36 @@ export const RosterEditor: React.FC = () => {
   const roster: any[] = projectState?.roster ?? [];
   const posKeys = Object.keys(POSITIONS);
 
-  const handleRosterChange = async (playerKey: string, patch: { number?: number | null; name?: string; position_override?: string | null }) => {
-    if (!projectState || !jobId) return;
+  const applyPatch = async (patch: Record<string, any>) => {
+    if (!projectState) return;
+    setSaving(true);
+    try {
+      if (backendUrl && jobId) {
+        setProjectState({ ...projectState, ...patch });
+        const res = await api.recalculate(jobId, patch);
+        setMetrics(res.metrics);
+      } else {
+        recalculateLocal(patch);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRosterChange = async (
+    playerKey: string,
+    patch: { number?: number | null; name?: string; position_override?: string | null },
+  ) => {
+    if (!projectState) return;
     const nextRoster = [...roster];
     const idx = nextRoster.findIndex((r) => r.player_key === playerKey);
     const pInfo = teamPlayers.find((p: any) => p.player_key === playerKey);
     if (idx >= 0) {
-      nextRoster[idx] = { ...nextRoster[idx], ...patch, number_source: patch.number !== undefined ? 'user' : nextRoster[idx].number_source };
+      nextRoster[idx] = {
+        ...nextRoster[idx],
+        ...patch,
+        number_source: patch.number !== undefined ? 'user' : nextRoster[idx].number_source,
+      };
     } else if (pInfo) {
       nextRoster.push({
         player_key: playerKey,
@@ -32,19 +56,11 @@ export const RosterEditor: React.FC = () => {
         position_override: patch.position_override ?? null,
       });
     }
-    setSaving(true);
-    try {
-      const updatedState = { ...projectState, roster: nextRoster };
-      setProjectState(updatedState);
-      const res = await api.recalculate(jobId, { roster: nextRoster });
-      setMetrics(res.metrics);
-    } finally {
-      setSaving(false);
-    }
+    await applyPatch({ roster: nextRoster });
   };
 
   const handleMerge = async () => {
-    if (!jobId || !projectState) return;
+    if (!projectState) return;
     const intoId = Number(mergeInto);
     const fromIds = mergeFrom
       .split(',')
@@ -52,33 +68,19 @@ export const RosterEditor: React.FC = () => {
       .filter((n) => !Number.isNaN(n) && n > 0);
     if (Number.isNaN(intoId) || !fromIds.length) return;
     const nextMerges = [...(projectState.id_merges ?? []), { into: intoId, from: fromIds, t: 0 }];
-    setSaving(true);
-    try {
-      setProjectState({ ...projectState, id_merges: nextMerges });
-      const res = await api.recalculate(jobId, { id_merges: nextMerges });
-      setMetrics(res.metrics);
-      setMergeInto('');
-      setMergeFrom('');
-    } finally {
-      setSaving(false);
-    }
+    await applyPatch({ id_merges: nextMerges });
+    setMergeInto('');
+    setMergeFrom('');
   };
 
   const toggleAttackDirection = async () => {
-    if (!jobId || !projectState) return;
+    if (!projectState) return;
     const cur = projectState.periods?.[0]?.home_attack_direction ?? 'ltr';
     const next = cur === 'ltr' ? 'rtl' : 'ltr';
-    const nextPeriods = (projectState.periods ?? [{ period: 1, start_sec: 0, end_sec: 30, home_attack_direction: next }]).map(
-      (p: any, i: number) => (i === 0 ? { ...p, home_attack_direction: next } : p),
-    );
-    setSaving(true);
-    try {
-      setProjectState({ ...projectState, periods: nextPeriods });
-      const res = await api.recalculate(jobId, { periods: nextPeriods });
-      setMetrics(res.metrics);
-    } finally {
-      setSaving(false);
-    }
+    const nextPeriods = (
+      projectState.periods ?? [{ period: 1, start_sec: 0, end_sec: 30, home_attack_direction: next }]
+    ).map((p: any, i: number) => (i === 0 ? { ...p, home_attack_direction: next } : p));
+    await applyPatch({ periods: nextPeriods });
   };
 
   return (
@@ -89,8 +91,8 @@ export const RosterEditor: React.FC = () => {
           <button
             type="button"
             onClick={toggleAttackDirection}
-            disabled={!jobId || saving}
-            className="px-2.5 py-1 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#62d6a8] hover:border-[#62d6a8]"
+            disabled={!projectState || saving}
+            className="px-2.5 py-1 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#62d6a8] hover:border-[#62d6a8] disabled:opacity-40"
           >
             공격 방향 전환 ({projectState?.periods?.[0]?.home_attack_direction ?? 'ltr'})
           </button>
@@ -117,7 +119,7 @@ export const RosterEditor: React.FC = () => {
         <button
           type="button"
           onClick={handleMerge}
-          disabled={!jobId || saving}
+          disabled={!projectState || saving}
           className="px-3 py-1 rounded bg-[#22e1ff] text-[#062230] font-semibold disabled:opacity-40"
         >
           병합 + 재계산

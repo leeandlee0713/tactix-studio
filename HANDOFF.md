@@ -27,8 +27,9 @@
    - **90분(5,400초, 54,000프레임) 스트리밍 메모리 벤치마크**: 피크 RSS **276.4 MB** (`< 2,048 MB` 게이트 통과)
 3. **프론트엔드 검증 (`frontend/`에서 `npm.cmd run typecheck`, `npm.cmd run test`, `npm.cmd run build`)**:
    - `tsc --noEmit`: 통과 (오류 0건)
-   - `vitest run`: **4 / 4 PASSED** (`src/__tests__/board.test.tsx` — 좌표 회전, 보간+고스트 마커, `PositionBadge` 영어 약어→클릭 한국어 팝오버, `projectStore` 직렬화/복원)
-   - `vite build`: 프로덕션 번들 빌드 완료 (`dist/assets/index-BbdK2Nxx.js`, 482.61 kB)
+   - `vitest run`: **7 / 7 PASSED** (`src/__tests__/board.test.tsx` 4건 + `src/__tests__/engine.test.ts` 3건 — 서버 없는 브라우저 단독 TS 분석 엔진·4점 호모그래피 재투영·Zustand 재계산·고스트 마커·한국어 팝오버)
+   - `vite build`: 프로덕션 정적 번들 빌드 완료 (`dist/assets/index-D0wdWYAy.js`, 518.56 kB, `base: './'`)
+   - **단독 웹사이트 배포 준비**: `.github/workflows/deploy-pages.yml` 및 `scripts/open_web.ps1` 추가 완료 (`https://leeandlee0713.github.io/tactix-studio/` 정적 GitHub Pages 배포 즉시 가능, `설정` 모달에서 선택적 로컬 백엔드 URL 연결 지원)
 4. **라이선스 준수 게이트 (`scripts/check_licenses.ps1`)**:
    - Python 93개 패키지 및 Frontend 전체 패키지 검사 결과 **런타임 번들 내 GPL/AGPL/NC 0개** 확인.
 

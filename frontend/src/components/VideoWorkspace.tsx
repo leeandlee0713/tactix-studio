@@ -1,23 +1,51 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Arrow, Circle, Group, Layer, Line, Stage, Text } from 'react-konva';
 import { api } from '../api/client';
+import { exportTelestrationInBrowser } from '../engine/browserExport';
 import { useProjectStore } from '../store/projectStore';
 import { tokens } from '../theme/tokens';
 
 export const VideoWorkspace: React.FC = () => {
-  const { jobId, projectState, currentTime, playing, freezeFrame, addTelestrationLayer, removeTelestrationLayer } =
-    useProjectStore();
+  const {
+    jobId,
+    backendUrl,
+    localVideoUrl,
+    projectState,
+    currentTime,
+    duration,
+    playing,
+    playbackRate,
+    freezeFrame,
+    addTelestrationLayer,
+    removeTelestrationLayer,
+  } = useProjectStore();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [tool, setTool] = useState<'ring' | 'pitch_text' | 'arrow'>('ring');
   const [textInput, setTextInput] = useState('하프스페이스 침투');
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exportUrl, setExportUrl] = useState<string | null>(null);
+  const [exportName, setExportName] = useState<string>('tactix_telestration.webm');
 
   const layers = projectState?.telestration_layers ?? [];
   const activeLayers = useMemo(
     () => layers.filter((l: any) => l.t_start <= currentTime && currentTime <= l.t_end),
     [layers, currentTime],
   );
+
+  // Sync <video> time & playback rate with store clock
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (Math.abs(v.currentTime - currentTime) > 0.25) {
+      v.currentTime = currentTime;
+    }
+    v.playbackRate = playbackRate;
+    if (playing && !freezeFrame) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  }, [currentTime, playing, playbackRate, freezeFrame]);
 
   const canvasW = 640;
   const canvasH = 360;
@@ -67,23 +95,40 @@ export const VideoWorkspace: React.FC = () => {
   };
 
   const handleExport = async () => {
-    if (!jobId) return;
-    setExportMsg('MP4 내보내기 중...');
+    if (!projectState) return;
+    setExportMsg('텔레스트레이션 영상 렌더링 중...');
+    setExportUrl(null);
     try {
-      const res = await api.exportVideo(jobId, layers);
-      setExportMsg(`완료 (${res.frames_written}프레임 · ${res.encoder})`);
-      setExportUrl(res.download_url);
+      if (backendUrl && jobId) {
+        const res = await api.exportVideo(jobId, layers);
+        setExportMsg(`완료 (${res.frames_written}프레임 · ${res.encoder})`);
+        setExportUrl(`${backendUrl}${res.download_url}`);
+        setExportName('tactix_telestration.mp4');
+      } else {
+        const res = await exportTelestrationInBrowser({
+          layers,
+          durationSec: Math.min(duration, 20),
+          videoUrl: localVideoUrl,
+          onProgress: (p) => setExportMsg(`브라우저 렌더링 중... ${Math.round(p * 100)}%`),
+        });
+        const blobUrl = URL.createObjectURL(res.blob);
+        setExportMsg(`브라우저 내보내기 완료 (${res.encoder})`);
+        setExportUrl(blobUrl);
+        setExportName(res.filename);
+      }
     } catch (err: any) {
-      setExportMsg(`실패: ${err.message}`);
+      setExportMsg(`내보내기 실패: ${err.message}`);
     }
   };
 
-  const hasVideo = projectState?.source?.type && projectState.source.type !== 'dataset' && jobId;
+  const videoSrc = localVideoUrl || (backendUrl && jobId && projectState?.source?.type !== 'dataset' ? `${backendUrl}/api/jobs/${jobId}/video` : null);
 
   return (
     <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-semibold text-[#f3f6fb]">영상 &amp; 텔레스트레이션 ({freezeFrame ? '프리즈 프레임' : playing ? '재생 중' : '일시정지'})</div>
+        <div className="text-sm font-semibold text-[#f3f6fb]">
+          영상 &amp; 텔레스트레이션 ({freezeFrame ? '프리즈 프레임' : playing ? '재생 중' : '일시정지'})
+        </div>
         <div className="flex items-center gap-1.5">
           {(['ring', 'pitch_text', 'arrow'] as const).map((t) => (
             <button
@@ -100,10 +145,10 @@ export const VideoWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={handleExport}
-            disabled={!jobId}
+            disabled={!projectState}
             className="px-3 py-1 rounded-lg text-xs font-semibold bg-[#62d6a8] text-[#062230] disabled:opacity-40"
           >
-            MP4 내보내기
+            영상 내보내기
           </button>
         </div>
       </div>
@@ -118,13 +163,8 @@ export const VideoWorkspace: React.FC = () => {
       )}
 
       <div className="relative w-full aspect-video max-w-[640px] mx-auto bg-[#070b16] rounded-xl overflow-hidden border border-[#1b2740]">
-        {hasVideo ? (
-          <video
-            ref={videoRef}
-            src={`/api/jobs/${jobId}/video`}
-            className="w-full h-full object-contain"
-            muted
-          />
+        {videoSrc ? (
+          <video ref={videoRef} src={videoSrc} className="w-full h-full object-contain" muted playsInline />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-xs text-[#8f9bb3]">
             클릭하여 텔레스트레이션 레이어를 배치하세요 (현재 시각 {currentTime.toFixed(1)}s)
@@ -168,8 +208,8 @@ export const VideoWorkspace: React.FC = () => {
         <div className="text-xs text-[#62d6a8] flex items-center justify-between">
           <span>{exportMsg}</span>
           {exportUrl && (
-            <a href={exportUrl} className="underline text-[#22e1ff]" download>
-              다운로드
+            <a href={exportUrl} className="underline text-[#22e1ff]" download={exportName}>
+              다운로드 ({exportName})
             </a>
           )}
         </div>

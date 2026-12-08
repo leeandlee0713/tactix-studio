@@ -1,5 +1,30 @@
-export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+const BACKEND_URL_KEY = 'tactix_backend_url';
+
+export function getSavedBackendUrl(): string {
+  try {
+    return localStorage.getItem(BACKEND_URL_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveBackendUrl(url: string): void {
+  try {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean) localStorage.setItem(BACKEND_URL_KEY, clean);
+    else localStorage.removeItem(BACKEND_URL_KEY);
+  } catch {
+    // ignore storage errors in private mode
+  }
+}
+
+function apiUrl(path: string): string {
+  const base = getSavedBackendUrl();
+  return base ? `${base}${path}` : path;
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(apiUrl(path), init);
   if (!res.ok) {
     const detail = await res.text();
     throw new Error(`${res.status} ${res.statusText}: ${detail}`);
@@ -8,6 +33,8 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  health: () => apiFetch<{ status: string }>('/health'),
+
   loadDemo: (formation: string, durationSec = 30) =>
     apiFetch<{ job_id: string; project_id: string; stage: string; metrics: any }>(
       `/api/jobs/demo?formation=${encodeURIComponent(formation)}&duration_sec=${durationSec}`,
@@ -31,9 +58,7 @@ export const api = {
     }),
 
   getJob: (jobId: string) => apiFetch<any>(`/api/jobs/${jobId}`),
-
   cancelJob: (jobId: string) => apiFetch<any>(`/api/jobs/${jobId}`, { method: 'DELETE' }),
-
   getResult: (jobId: string) => apiFetch<{ job: any; metrics: any; project_state: any }>(`/api/jobs/${jobId}/result`),
 
   getTracks: (jobId: string, fromSec?: number, toSec?: number) => {

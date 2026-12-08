@@ -10,7 +10,7 @@ const PRESET_PITCH_CORNERS = [
 ];
 
 export const CalibrationTool: React.FC = () => {
-  const { jobId, currentTime, projectState, addCalibrationKeyframe, setMetrics } = useProjectStore();
+  const { jobId, backendUrl, currentTime, projectState, reprojectLocal, setMetrics } = useProjectStore();
   const [imgPts, setImgPts] = useState<number[][]>([
     [120, 120],
     [1800, 120],
@@ -35,19 +35,23 @@ export const CalibrationTool: React.FC = () => {
 
   const handleApply = async () => {
     const kf = { t: Number(currentTime.toFixed(2)), image_pts: imgPts, pitch_pts: pitchPts };
-    addCalibrationKeyframe(kf);
-    if (!jobId) {
-      setStatus('로컬 키프레임 저장됨');
+    if (backendUrl && jobId) {
+      setStatus('서버 재투영 및 지표 재계산 중...');
+      try {
+        const res = await api.calibrate(jobId, kf);
+        if (res.metrics) setMetrics(res.metrics);
+        setStatus(`t=${kf.t}s 서버 보정 적용 완료`);
+      } catch (err: any) {
+        setStatus(`보정 오류: ${err.message}`);
+      }
       return;
     }
-    setStatus('재투영 및 지표 재계산 중...');
-    try {
-      const res = await api.calibrate(jobId, kf);
-      if (res.metrics) setMetrics(res.metrics);
-      setStatus(`t=${kf.t}s 보정 적용 완료`);
-    } catch (err: any) {
-      setStatus(`보정 오류: ${err.message}`);
+    if (!projectState) {
+      setStatus('먼저 데모나 영상을 불러오세요.');
+      return;
     }
+    reprojectLocal(kf);
+    setStatus(`t=${kf.t}s 브라우저 재투영 및 지표 재계산 완료`);
   };
 
   return (
