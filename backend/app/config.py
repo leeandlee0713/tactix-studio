@@ -16,7 +16,7 @@ SCHEMA_DIR = SHARED_DIR / "schemas"
 CONFIG_DIR = REPO_ROOT / "config"
 DATA_DIR = Path(os.environ.get("TACTIX_DATA_DIR", REPO_ROOT / "data"))
 
-SCHEMA_VERSION = "2.0.0"
+SCHEMA_VERSION = "2.1.0"
 PITCH_L = 105.0
 PITCH_W = 68.0
 

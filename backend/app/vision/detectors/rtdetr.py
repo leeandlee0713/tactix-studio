@@ -135,22 +135,34 @@ class RTDETRDetector(BaseDetector):
                     )
                 )
 
-        # Ball candidates: small compact bright blobs inside pitch hull
+        # Ball candidates: small compact bright blobs inside the pitch hull. A ball stands alone on the
+        # turf; pieces of pitch lines, ad boards and socks have more white right next to them.
         ball_fg = cv2.bitwise_and(white_lines, pitch_mask)
+        white_b = white_lines > 0
         b_cnts, _ = cv2.findContours(ball_fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in b_cnts:
             x, y, bw, bh = cv2.boundingRect(cnt)
-            if 3 <= bw <= 14 and 3 <= bh <= 14 and 0.6 <= (bh / max(1.0, float(bw))) <= 1.6:
-                dets.append(
-                    Detection(
-                        float(x * inv_s),
-                        float(y * inv_s),
-                        float((x + bw) * inv_s),
-                        float((y + bh) * inv_s),
-                        0.65,
-                        "ball",
-                    )
+            if not (3 <= bw <= 14 and 3 <= bh <= 14 and 0.6 <= (bh / max(1.0, float(bw))) <= 1.6):
+                continue
+            pad = max(4, max(bw, bh) // 2 + 3)
+            blob_white = int(white_b[y : y + bh, x : x + bw].sum())
+            near_white = int(white_b[max(0, y - pad) : y + bh + pad, max(0, x - pad) : x + bw + pad].sum())
+            if blob_white == 0 or near_white / blob_white > 1.35:
+                continue
+            ring = g[max(0, y - 3) : y + bh + 3, max(0, x - 3) : x + bw + 3]
+            ring_ratio = float(ring.mean()) if ring.size else 0.0
+            if ring_ratio < 0.45:
+                continue
+            dets.append(
+                Detection(
+                    float(x * inv_s),
+                    float(y * inv_s),
+                    float((x + bw) * inv_s),
+                    float((y + bh) * inv_s),
+                    round(min(0.9, 0.4 + 0.5 * ring_ratio), 3),
+                    "ball",
                 )
+            )
         return dets
 
 

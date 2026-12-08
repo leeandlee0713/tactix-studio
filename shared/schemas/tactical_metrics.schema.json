@@ -19,6 +19,41 @@
         "home": { "$ref": "#/$defs/TeamMetrics" },
         "away": { "$ref": "#/$defs/TeamMetrics" }
       }
+    },
+    "detected_team_colors": {
+      "type": "object",
+      "description": "v2.1: team colours recognised from shirts. home/away/referee = {hex, share?}; sample_crops_base64 = {home, away, referee: [data URI]}",
+      "properties": {
+        "home": { "type": ["object", "null"] },
+        "away": { "type": ["object", "null"] },
+        "referee": { "type": ["object", "null"] },
+        "sample_crops_base64": { "type": "object" }
+      }
+    },
+    "shot_quality": {
+      "type": "object",
+      "description": "v2.1: share of wide tactical frames, camera confidence and ball detection",
+      "properties": {
+        "tactical_shot_ratio_pct": { "type": "number" },
+        "homography_confidence": { "type": "number" },
+        "ball_detection_rate_pct": { "type": "number" }
+      }
+    },
+    "possession_timeline": {
+      "type": "object",
+      "description": "v2.1: per frame, or [t_start, t_end, value] runs when compressed is true",
+      "properties": {
+        "compressed": { "type": "boolean" },
+        "t": { "type": "array" },
+        "raw_state": { "type": "array" },
+        "confirmed_owner": { "type": "array" },
+        "ball_carrier_id": { "type": "array" }
+      }
+    },
+    "insights": {
+      "type": "object",
+      "description": "v2.1: briefing sections per team: {id, title, summary_text, metrics, diagram_data}",
+      "properties": { "home": { "type": "array" }, "away": { "type": "array" } }
     }
   },
   "$defs": {
@@ -206,7 +241,16 @@
         "player_avg_positions": { "type": "array", "items": { "$ref": "#/$defs/PlayerAvg" } },
         "spacing": { "$ref": "#/$defs/Spacing" },
         "ball_zone_time": { "$ref": "#/$defs/BallZoneTime" },
-        "attack_direction": { "type": "object", "additionalProperties": { "type": "string", "enum": ["ltr", "rtl"] } }
+        "attack_direction": { "type": "object", "additionalProperties": { "type": "string", "enum": ["ltr", "rtl"] } },
+        "phases_per_frame": { "type": "array", "description": "v2.1: in_possession | defensive_transition | out_of_possession | attacking_transition | dead_ball per frame, or [t_start, t_end, phase] runs" },
+        "turnovers": { "type": "array", "items": { "type": "object" }, "description": "v2.1: {t, kind won|lost, x, y, x_team, y_team, zone low|mid|high, by}" },
+        "sequences": { "type": "array", "items": { "type": "object" }, "description": "v2.1: {id, phase, t_start, t_end, label}" },
+        "settled_formations": {
+          "type": "object",
+          "description": "v2.1: {shape, frames_used, seconds_used, fallback, centroid, players[{key, is_gk, x, y, vx, vy, presence}]}; x/y team metres (attack +x), vx/vy vertical board metres",
+          "properties": { "attack": { "type": "object" }, "defense": { "type": "object" } }
+        },
+        "phase_summary": { "type": "object", "description": "v2.1: seconds per phase and turnover counts" }
       }
     }
   }

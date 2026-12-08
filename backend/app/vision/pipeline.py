@@ -19,7 +19,9 @@ from app.vision.ball import clean_and_interpolate_ball
 from app.vision.detectors.rtdetr import RTDETRDetector
 from app.vision.id_resolver import TrackSummary, propose_id_merges
 from app.vision.ocr.parseq import ParseqJerseyOCR, TrackJerseyVoter
-from app.vision.broadcast_camera import FrameObserver, apply_camera_model
+from app.vision.broadcast_camera import FrameObserver, _apply_h, apply_camera_model
+from app.vision.team_roster import assign_roster, fit_palette, palette_preview, torso_feature
+from app.vision.ball import BallROIPredictor
 from app.vision.pitch_homography import HomographyPropagator, project_points
 from app.vision.team_classifier import TeamClassifier, extract_torso_lab
 from app.vision.trackers.bytetrack import ByteTrackAdapter
@@ -63,6 +65,13 @@ def process_video_sync(
     voter = TrackJerseyVoter()
 
     chunks_data: list[tuple[int, list[dict[str, Any]], list[dict[str, Any]]]] = []
+    # v3: shirt colours (team palette), per-row features, ball candidates for re-projection
+    shirt_samples: list[tuple[np.ndarray, np.ndarray]] = []
+    palette = None
+    row_feats: dict[int, Any] = {}
+    home_key = (state.get("team_setup") or {}).get("home_key")
+    ball_roi = BallROIPredictor()
+    all_ball_cands: list[tuple[float, list[tuple[float, float, float, float, float, float]]]] = []
     # Buffer first 30s samples to fit team K-means
     fitted = False
     early_feats: list[np.ndarray] = []
@@ -126,7 +135,11 @@ def process_video_sync(
         p_boxes = [(d.x1, d.y1, d.x2, d.y2) for d in dets if d.cls != "ball"]
         H, hq, _ = homog.step(t, img, p_boxes, scene_cut=is_cut)
         if observer is not None:
-            observer.observe(t, img, p_boxes)
+            ob = observer.observe(t, img, p_boxes)
+            if ob.cut and not is_cut:
+                # shot change seen by the colour histogram: start tracks afresh
+                is_cut = True
+                tracker.reset()
 
         tracked = tracker.update(dets)
 
@@ -137,7 +150,11 @@ def process_video_sync(
             if not fitted and td.det.cls == "player" and lab is not None:
                 early_feats.append(lab)
                 team_clf.add_sample(lab)
+            feat, crop = torso_feature(img, box)
+            if feat is not None and palette is None and len(shirt_samples) < 400:
+                shirt_samples.append((feat, crop))
             frame_labs.append((td.track_id, td.det.cls, lab, box))
+            row_feats[td.track_id] = feat
 
             if td.det.cls == "player":
                 x1, y1, x2, y2 = [max(0, int(v)) for v in box]
@@ -149,6 +166,12 @@ def process_video_sync(
 
         if not fitted and (t >= 30.0 or len(early_feats) >= 24):
             fitted = team_clf.fit()
+        if palette is None and len(shirt_samples) >= 60 and (t >= 20.0 or len(shirt_samples) >= 400):
+            palette = fit_palette([f for f, _ in shirt_samples])
+            if palette is not None:
+                _publish_team_preview(state, palette, shirt_samples, home_key)
+                if progress_cb:
+                    progress_cb("teams_ready", min(0.82, 0.1 + 0.72 * min(1.0, (f_i + 1) / est_frames)), chunk_idx + 1, est_chunks)
 
         vis_h = 0
         vis_a = 0
@@ -181,10 +204,19 @@ def process_video_sync(
                         "conf": td.det.conf,
                         "interpolated": False,
                         "airborne_suspected": False,
+                        "_feat": row_feats.get(td.track_id),
                     }
                 )
+        row_feats.clear()
 
         b_dets = [d for d in dets if d.cls == "ball"]
+        if not b_dets and not is_cut:
+            # far balls are often missed: look again at full resolution around the predicted position
+            re = ball_roi.redetect(img, t)
+            if re is not None:
+                b_dets = [re]
+        if is_cut:
+            ball_roi.reset()
         b_list: list[tuple[float, float, float, float, float, float]] = []
         if b_dets:
             b_centers = np.array([d.center for d in b_dets], dtype=np.float64)
@@ -202,6 +234,8 @@ def process_video_sync(
                     )
                 )
         ball_cands_per_frame.append(b_list)
+        ball_roi.update(t, [(c[2], c[3], c[5]) for c in b_list])
+        all_ball_cands.append((t, b_list))
 
         frame_meta_rows.append(
             {
@@ -218,10 +252,60 @@ def process_video_sync(
         _flush_chunk(chunk_idx)
 
     camera_summary: dict[str, Any] | None = None
+    h_by_t = None
     if observer is not None:
         camera_summary = apply_camera_model(observer.observations, info["width"], info["height"], chunks_data)
         if camera_summary is not None:
+            h_by_t = camera_summary.pop("_h_by_t")
             state.setdefault("calibration", {})["auto_camera"] = camera_summary
+    if h_by_t is not None:
+        _rebuild_ball_rows(chunks_data, all_ball_cands, h_by_t)
+
+    # v3: shirt-colour teams, goalkeepers, referees, 11-per-team cap and re-identification
+    roster_summary = None
+    if palette is None and len(shirt_samples) >= 6:
+        palette = fit_palette([f for f, _ in shirt_samples])
+        if palette is not None:
+            _publish_team_preview(state, palette, shirt_samples, home_key)
+    if palette is not None:
+        # the user may have picked 'our team' while the analysis was running
+        try:
+            disk = load_project_state(state["project_id"])
+            dts = (disk or {}).get("team_setup") or {}
+            if dts.get("confirmed") and dts.get("home_key") in ("team_a", "team_b"):
+                home_key = dts["home_key"]
+                state.setdefault("team_setup", {})["confirmed"] = True
+        except Exception:
+            pass
+        all_rows = [r for _, p_rows, _ in chunks_data for r in p_rows]
+        roster_summary = assign_roster(all_rows, palette, home=home_key)
+        kept_ids = {id(r) for r in all_rows}
+        for _, p_rows, f_rows in chunks_data:
+            p_rows[:] = [r for r in p_rows if id(r) in kept_ids]
+            counts: dict[tuple[float, str], int] = {}
+            for r in p_rows:
+                if r.get("cls") in ("player", "goalkeeper"):
+                    k = (round(float(r["t"]), 4), r["team"])
+                    counts[k] = counts.get(k, 0) + 1
+            for fr in f_rows:
+                ft = round(float(fr["t"]), 4)
+                fr["visible_home"] = counts.get((ft, "home"), 0)
+                fr["visible_away"] = counts.get((ft, "away"), 0)
+        ts = state.setdefault("team_setup", {})
+        ts["home_key"] = roster_summary["home"]
+        pal = ts.get("palette", {})
+        if ts.get("colors") and pal:
+            away_key = "team_b" if roster_summary["home"] == "team_a" else "team_a"
+            ts["colors"]["home"] = pal.get(roster_summary["home"])
+            ts["colors"]["away"] = pal.get(away_key)
+            crops = ts["colors"].get("sample_crops_base64", {})
+            crops["home"] = crops.get(roster_summary["home"], [])
+            crops["away"] = crops.get(away_key, [])
+        ts["roster_summary"] = {k: v for k, v in roster_summary.items() if k != "home"}
+    else:
+        for _, p_rows, _ in chunks_data:
+            for r in p_rows:
+                r.pop("_feat", None)
 
     # Late K-means fit if <24 samples were seen before 30s
     if not fitted:
@@ -238,7 +322,7 @@ def process_video_sync(
             # Apply track-level team majority vote and resolved jersey numbers
             for idx_row, row in t_df[t_df["cls"] != "ball"].iterrows():
                 tid = int(row["track_id"])
-                maj_team = team_clf.track_majority_team(tid, fallback=str(row["team"]))
+                maj_team = str(row["team"]) if roster_summary is not None else team_clf.track_majority_team(tid, fallback=str(row["team"]))
                 t_df.at[idx_row, "team"] = maj_team
                 j_info = resolved_jerseys.get((maj_team, tid)) or resolved_jerseys.get(("home", tid))
                 if j_info is not None:
@@ -340,3 +424,78 @@ async def run_video_pipeline(
         )
     else:
         await mgr.emit(job, stage="done", progress=1.0, message="분석 완료")
+
+
+def _publish_team_preview(state: dict[str, Any], palette: Any, samples: list, home_key: str | None) -> None:
+    """Store the recognised colours (+ shirt thumbnails) so the app can ask which one is 'our team'."""
+    prev = palette_preview(palette, samples, home_key or "team_a")
+    hexes = {t["key"]: {"hex": t["hex"], "share": t["share"]} for t in prev["teams"]}
+    crops = {t["key"]: t["thumbs"] for t in prev["teams"]}
+    ref = prev["excluded"][0] if prev["excluded"] else None
+    hk = home_key or "team_a"
+    ak = "team_b" if hk == "team_a" else "team_a"
+    ts = state.setdefault("team_setup", {})
+    ts["palette"] = hexes
+    ts["colors"] = {
+        "home": hexes[hk],
+        "away": hexes[ak],
+        "referee": {"hex": ref["hex"]} if ref else None,
+        "sample_crops_base64": {
+            "home": crops[hk],
+            "away": crops[ak],
+            "referee": ref["thumbs"] if ref else [],
+            "team_a": crops["team_a"],
+            "team_b": crops["team_b"],
+        },
+    }
+    ts.setdefault("home_key", home_key)
+    ts.setdefault("confirmed", False)
+    try:
+        save_project_state(state)
+    except Exception:  # the preview is best effort; the final state is saved at the end
+        pass
+
+
+def _rebuild_ball_rows(chunks_data: list, all_ball_cands: list, h_by_t: dict) -> None:
+    """Project ball candidates with the per-frame camera pose, then gate (38 m/s) and fill gaps (0.5 s)."""
+    ts: list[float] = []
+    cands: list[list[tuple[float, float, float, float, float, float]]] = []
+    for t, cl in all_ball_cands:
+        hit = h_by_t.get(round(float(t), 4))
+        out = []
+        if hit is not None:
+            for _, _, u, v, size, conf in cl:
+                g = _apply_h(hit[0], u, v)
+                if g is not None and -0.5 <= g[0] <= PITCH_L + 0.5 and -0.5 <= g[1] <= PITCH_W + 0.5:
+                    out.append((float(np.clip(g[0], 0, PITCH_L)), float(np.clip(g[1], 0, PITCH_W)), u, v, size, conf))
+        ts.append(t)
+        cands.append(out)
+    cleaned = clean_and_interpolate_ball(ts, cands)
+    chunk_of_t: dict[float, list] = {}
+    for _, p_rows, f_rows in chunks_data:
+        for fr in f_rows:
+            chunk_of_t[round(float(fr["t"]), 4)] = p_rows
+    for bp in cleaned:
+        if bp is None:
+            continue
+        target = chunk_of_t.get(round(float(bp.t), 4))
+        if target is None:
+            continue
+        target.append(
+            {
+                "t": bp.t,
+                "period": 1,
+                "track_id": -1,
+                "role_slot": -1,
+                "jersey_num": -1,
+                "cls": "ball",
+                "team": "none",
+                "x": bp.x,
+                "y": bp.y,
+                "px_x": bp.px_x,
+                "px_y": bp.px_y,
+                "conf": bp.conf,
+                "interpolated": bp.interpolated,
+                "airborne_suspected": bp.airborne_suspected,
+            }
+        )

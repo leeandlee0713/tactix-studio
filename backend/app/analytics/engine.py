@@ -15,6 +15,7 @@ from app.analytics.frames import (
     to_team_coords,
 )
 from app.analytics.possession import compute_possession
+from app.analytics.v3 import compute_v3_blocks
 from app.analytics.roles import analyze_team_roles
 from app.analytics.spacing import compute_spacing_for_phase
 from app.analytics.zones import compute_ball_zone_time
@@ -260,6 +261,11 @@ def compute_tactical_metrics(
             "attack_direction": team_dirs,
         }
 
+    v3_top, v3_teams = compute_v3_blocks(df, fm, home_dirs, ps, cfg=None)
+    for team in ("home", "away"):
+        if team in teams_out:
+            teams_out[team].update(v3_teams.get(team, {}))
+
     metrics = {
         "schema_version": SCHEMA_VERSION,
         "segment": {
@@ -275,6 +281,7 @@ def compute_tactical_metrics(
         },
         "possession": poss.summary,
         "teams": teams_out,
+        **v3_top,
     }
 
     if return_enriched_tracks:
