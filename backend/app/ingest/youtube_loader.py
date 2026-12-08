@@ -2,10 +2,22 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def _find_ffmpeg_dir() -> str | None:
+    ff = shutil.which("ffmpeg")
+    if ff:
+        return str(Path(ff).parent)
+    local_tools = Path.home() / "tools" / "ffmpeg"
+    if local_tools.exists():
+        for exe in local_tools.rglob("ffmpeg.exe"):
+            return str(exe.parent)
+    return None
 
 
 def extract_video_id(url: str) -> str:
@@ -38,8 +50,11 @@ def download_youtube_section(
         "-o",
         out_tmpl,
         "--no-playlist",
-        url,
     ]
+    ff_dir = _find_ffmpeg_dir()
+    if ff_dir:
+        cmd.extend(["--ffmpeg-location", ff_dir])
+    cmd.append(url)
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(

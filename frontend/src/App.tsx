@@ -33,6 +33,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'roster' | 'calibration'>('roster');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backendDraft, setBackendDraft] = useState(backendUrl);
+  const [connTestMsg, setConnTestMsg] = useState<string | null>(null);
 
   // Restore last saved project or auto-load default 4-4-2 demo on first visit
   useEffect(() => {
@@ -52,21 +53,53 @@ export const App: React.FC = () => {
     loadDemoLocal('4-4-2', 30);
   }, [projectState, restoreProjectState, loadDemoLocal]);
 
-  // WebSocket progress subscription when optional backend job is running
+  // WebSocket + HTTP polling fallback when optional backend job is running
   useEffect(() => {
     if (!backendUrl || !jobId || !jobStatus || ['done', 'error', 'cancelled'].includes(jobStatus.stage)) return;
-    const wsBase = backendUrl.replace(/^http/i, 'ws');
-    const ws = new WebSocket(`${wsBase}/ws/jobs/${jobId}`);
-    ws.onmessage = async (ev) => {
-      const msg = JSON.parse(ev.data);
-      setJobStatus(msg);
-      if (msg.stage === 'done' || msg.stage === 'needs_calibration') {
-        const res = await api.getResult(jobId);
-        const tr = await api.getTracks(jobId);
-        setJobLoaded(jobId, res.metrics, res.project_state, tr.tracks);
-      }
+    let closed = false;
+    const onFinished = async () => {
+      if (closed) return;
+      const res = await api.getResult(jobId);
+      const tr = await api.getTracks(jobId);
+      setJobLoaded(jobId, res.metrics, res.project_state, tr.tracks);
+      setJobStatus(res.job);
     };
-    return () => ws.close();
+
+    const wsBase = backendUrl.replace(/^http/i, 'ws');
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(`${wsBase}/ws/jobs/${jobId}`);
+      ws.onmessage = async (ev) => {
+        const msg = JSON.parse(ev.data);
+        setJobStatus(msg);
+        if (msg.stage === 'done' || msg.stage === 'needs_calibration') {
+          await onFinished();
+        }
+      };
+    } catch {
+      // Fallback to HTTP polling below
+    }
+
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.getJob(jobId);
+        setJobStatus(st);
+        if (st.stage === 'done' || st.stage === 'needs_calibration') {
+          window.clearInterval(timer);
+          await onFinished();
+        } else if (st.stage === 'error' || st.stage === 'cancelled') {
+          window.clearInterval(timer);
+        }
+      } catch {
+        // retry on next tick
+      }
+    }, 2000);
+
+    return () => {
+      closed = true;
+      window.clearInterval(timer);
+      ws?.close();
+    };
   }, [backendUrl, jobId, jobStatus?.stage, setJobLoaded, setJobStatus]);
 
   const handleLoadDemo = async () => {
@@ -246,11 +279,48 @@ export const App: React.FC = () => {
               <span className="text-[#8f9bb3]">선택적 로컬 FastAPI 백엔드 URL (유튜브 수집 / 90분 대용량용)</span>
               <input
                 value={backendDraft}
-                onChange={(e) => setBackendDraft(e.target.value)}
+                onChange={(e) => {
+                  setBackendDraft(e.target.value);
+                  setConnTestMsg(null);
+                }}
                 placeholder="비워 두면 브라우저 단독 모드 (예: http://127.0.0.1:8000)"
                 className="px-3 py-2 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#f3f6fb]"
               />
             </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBackendDraft('http://127.0.0.1:8000');
+                  setConnTestMsg(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#62d6a8]"
+              >
+                로컬 주소 자동 입력 (127.0.0.1:8000)
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = backendDraft.trim().replace(/\/+$/, '');
+                  if (!target) {
+                    setConnTestMsg('URL이 비어 있어 브라우저 단독 모드로 동작합니다.');
+                    return;
+                  }
+                  setConnTestMsg('연결 확인 중...');
+                  try {
+                    const r = await fetch(`${target}/health`);
+                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                    setConnTestMsg('✓ 로컬 백엔드 연결 정상! [저장]을 눌러 적용하세요.');
+                  } catch (err: any) {
+                    setConnTestMsg(`✕ 연결 실패: ${err.message} (로컬 백엔드 실행 여부 확인)`);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#0e1626] border border-[#22e1ff]/60 text-[#22e1ff]"
+              >
+                연결 테스트
+              </button>
+            </div>
+            {connTestMsg && <div className="text-[11px] text-[#c5cee0]">{connTestMsg}</div>}
             <div className="flex justify-between items-center pt-2">
               <button
                 type="button"
