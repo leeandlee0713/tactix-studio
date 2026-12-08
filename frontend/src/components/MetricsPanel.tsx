@@ -6,11 +6,11 @@ import { PositionBadge } from './PositionBadge';
 const fmtM = (v: number | null | undefined) => (v == null ? '–' : `${v.toFixed(1)}m`);
 const fmtS = (v: number | null | undefined) => (v == null ? '–' : `${v.toFixed(1)}초`);
 
-/** "home#101" -> "추적 101" ; keeps real names as they are */
+/** "home#101" -> "인식 101" ; keeps real names as they are */
 export function friendlyPlayerKey(key?: string | null): string {
   if (!key) return '';
   const m = /^(home|away)#(\d+)$/.exec(key);
-  return m ? `추적 ${m[2]}` : key;
+  return m ? `인식 번호 ${m[2]}` : key;
 }
 
 export const MetricsPanel: React.FC = () => {
@@ -23,13 +23,13 @@ export const MetricsPanel: React.FC = () => {
   }
 
   const team = metrics.teams?.[selectedTeam];
-  const teamName = selectedTeam === 'home' ? '홈' : '원정';
+  const teamName = selectedTeam === 'home' ? '우리팀' : '상대팀';
   const poss = metrics.possession;
   const parts = [
-    { key: 'home', label: '홈', sec: poss.home_sec ?? 0, color: tokens.home },
-    { key: 'contested', label: '경합', sec: poss.contested_sec ?? 0, color: '#6b6b70' },
-    { key: 'loose', label: '루즈볼', sec: poss.loose_sec ?? 0, color: '#3a3a3e' },
-    { key: 'away', label: '원정', sec: poss.away_sec ?? 0, color: tokens.away },
+    { key: 'home', label: '우리팀', sec: poss.home_sec ?? 0, color: tokens.home },
+    { key: 'contested', label: '볼 경합', sec: poss.contested_sec ?? 0, color: '#6b6b70' },
+    { key: 'loose', label: '루즈볼(소유권 없음)', sec: poss.loose_sec ?? 0, color: '#3a3a3e' },
+    { key: 'away', label: '상대팀', sec: poss.away_sec ?? 0, color: tokens.away },
   ];
   const totalPoss = Math.max(0.01, parts.reduce((a, p) => a + p.sec, 0) + (poss.dead_sec ?? 0));
   const spIn = team?.spacing?.in_possession ?? {};
@@ -65,10 +65,10 @@ export const MetricsPanel: React.FC = () => {
     <section className="panel flex flex-col gap-6 p-4">
       <header className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="panel-title">
-          {teamName} 지표 <span className="ml-1 text-[13px] font-normal text-ink-2">전술판에서 팀을 바꿀 수 있어요</span>
+          {teamName} 지표 <span className="ml-1 text-[13px] font-normal text-ink-2">작전판에서 팀을 바꿀 수 있어요</span>
         </h2>
         <span className="text-[12px] text-muted tabular-nums">
-          분석된 장면 {validPct}% · 화면에 보인 선수 평균 {visible != null ? visible.toFixed(1) : '–'}명
+          영상 인식률 {validPct}% · 화면 내 평균 인식 선수 {visible != null ? visible.toFixed(1) : '–'}명
           {analysisSummary ? ` · 경기장 선 기준 맞춤 ${Math.round(analysisSummary.touchlineRatio * 100)}%` : ''}
         </span>
       </header>
@@ -85,7 +85,9 @@ export const MetricsPanel: React.FC = () => {
       <div className="flex flex-col gap-3">
         <div className="flex items-baseline justify-between">
           <h3 className="text-[13px] font-medium text-ink">공 소유 시간</h3>
-          <span className="text-[12px] text-muted tabular-nums">전체 {fmtS(totalPoss)}</span>
+          <span className="text-[12px] text-muted tabular-nums">
+            볼 경합 {fmtS(poss.contested_sec ?? 0)} · 루즈볼(소유권 없음) {fmtS(poss.loose_sec ?? 0)} · 전체 {fmtS(totalPoss)}
+          </span>
         </div>
         <div className="flex h-3 overflow-hidden rounded-full bg-sunk" role="img" aria-label="공 소유 시간 비율">
           {parts.map((p) => (
@@ -128,36 +130,13 @@ export const MetricsPanel: React.FC = () => {
         </div>
 
         <div className="flex flex-col gap-3 lg:col-span-2">
-          <h3 className="text-[13px] font-medium text-ink">공격할 때 공이 있던 곳</h3>
-          {thirds ? (
-            <ul className="flex flex-col gap-3">
-              {[
-                { k: 'attacking', label: '상대 진영 (공격 3분의 1)' },
-                { k: 'middle', label: '가운데 (중앙 3분의 1)' },
-                { k: 'defensive', label: '우리 진영 (수비 3분의 1)' },
-              ].map(({ k, label }) => {
-                const pct = Number(thirds?.[k]?.pct ?? 0);
-                return (
-                  <li key={k} className="flex flex-col gap-1">
-                    <div className="flex justify-between text-[12px]">
-                      <span className="text-ink-2">{label}</span>
-                      <span className="tabular-nums text-ink">{pct.toFixed(0)}%</span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-sunk">
-                      <div className="h-1.5 rounded-full" style={{ width: `${pct}%`, background: k === 'attacking' ? tokens.accent : '#5a5a60' }} />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="text-[12px] text-muted">공을 찾은 장면이 적어 계산하지 못했어요</p>
-          )}
+          <h3 className="text-[13px] font-medium text-ink">공격 시 지역별 점유율 (3등분)</h3>
+          {thirds ? <ThirdsPitch thirds={thirds} /> : <p className="text-[12px] text-muted">공을 찾은 장면이 적어 계산하지 못했어요</p>}
         </div>
       </div>
 
       <div className="flex flex-col gap-2">
-        <h3 className="text-[13px] font-medium text-ink">자리별 평균 위치로 본 포지션</h3>
+        <h3 className="text-[13px] font-medium text-ink">포지션별 평균 위치</h3>
         <p className="text-[12px] text-muted">약어를 누르면 한국어 이름과 비율이 나와요</p>
         <div className="flex flex-wrap gap-1.5">
           {(team?.roles ?? []).map((r: any) => (
@@ -169,5 +148,48 @@ export const MetricsPanel: React.FC = () => {
         </div>
       </div>
     </section>
+  );
+};
+
+/** Mini pitch split into thirds (own third on the left, attack to the right), shaded by the share of time. */
+export const ThirdsPitch: React.FC<{ thirds: any }> = ({ thirds }) => {
+  const zones = [
+    { k: 'defensive', label: '수비 3분의 1' },
+    { k: 'middle', label: '중앙 3분의 1' },
+    { k: 'attacking', label: '공격 3분의 1' },
+  ];
+  const W = 315;
+  const H = 204;
+  const max = Math.max(1, ...zones.map((z) => Number(thirds?.[z.k]?.pct ?? 0)));
+  return (
+    <figure className="flex flex-col gap-2">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="공격 시 지역별 점유율">
+        <rect x={0} y={0} width={W} height={H} rx={8} fill={tokens.board.grass} />
+        {zones.map((z, i) => {
+          const pct = Number(thirds?.[z.k]?.pct ?? 0);
+          return (
+            <g key={z.k}>
+              <rect x={(i * W) / 3} y={0} width={W / 3} height={H} fill={tokens.accent} opacity={0.08 + 0.5 * (pct / max)} />
+              <text x={(i * W) / 3 + W / 6} y={H / 2 + 2} textAnchor="middle" fill="#ffffff" fontSize={22} fontWeight={500} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {pct.toFixed(0)}%
+              </text>
+              <text x={(i * W) / 3 + W / 6} y={H / 2 + 24} textAnchor="middle" fill="rgba(255,255,255,0.7)" fontSize={11}>
+                {z.label}
+              </text>
+            </g>
+          );
+        })}
+        <g fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth={1.2}>
+          <rect x={1} y={1} width={W - 2} height={H - 2} rx={7} />
+          <line x1={W / 2} y1={1} x2={W / 2} y2={H - 1} />
+          <circle cx={W / 2} cy={H / 2} r={27} />
+          <rect x={1} y={H / 2 - 60} width={49} height={120} />
+          <rect x={W - 50} y={H / 2 - 60} width={49} height={120} />
+          <line x1={W / 3} y1={1} x2={W / 3} y2={H - 1} strokeDasharray="4 4" opacity={0.6} />
+          <line x1={(2 * W) / 3} y1={1} x2={(2 * W) / 3} y2={H - 1} strokeDasharray="4 4" opacity={0.6} />
+        </g>
+      </svg>
+      <figcaption className="text-[12px] text-muted">왼쪽 우리 골대 → 오른쪽 상대 골대</figcaption>
+    </figure>
   );
 };

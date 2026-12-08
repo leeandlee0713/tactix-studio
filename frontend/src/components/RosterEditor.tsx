@@ -1,37 +1,18 @@
-import { ArrowLeftRight } from 'lucide-react';
+import { Merge } from 'lucide-react';
 import React, { useState } from 'react';
-import { api } from '../api/client';
 import { POSITIONS } from '../data/positions';
+import { useApplyPatch } from '../hooks/useApplyPatch';
 import { useProjectStore } from '../store/projectStore';
 import { PositionBadge } from './PositionBadge';
 
 export const RosterEditor: React.FC = () => {
-  const { jobId, backendUrl, metrics, projectState, selectedTeam, recalculateLocal, setMetrics, setProjectState } =
-    useProjectStore();
-  const [mergeInto, setMergeInto] = useState('');
-  const [mergeFrom, setMergeFrom] = useState('');
-  const [saving, setSaving] = useState(false);
+  const { metrics, projectState, selectedTeam } = useProjectStore();
+  const { apply: applyPatch, saving } = useApplyPatch();
+  const [checked, setChecked] = useState<string[]>([]);
 
   const teamPlayers = metrics?.teams?.[selectedTeam]?.player_avg_positions ?? [];
   const roster: any[] = projectState?.roster ?? [];
   const posKeys = Object.keys(POSITIONS);
-  const dir = projectState?.periods?.[0]?.home_attack_direction ?? 'ltr';
-
-  const applyPatch = async (patch: Record<string, any>) => {
-    if (!projectState) return;
-    setSaving(true);
-    try {
-      if (backendUrl && jobId) {
-        setProjectState({ ...projectState, ...patch });
-        const res = await api.recalculate(jobId, patch);
-        setMetrics(res.metrics);
-      } else {
-        recalculateLocal(patch);
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const handleRosterChange = async (
     playerKey: string,
@@ -61,54 +42,31 @@ export const RosterEditor: React.FC = () => {
     await applyPatch({ roster: nextRoster });
   };
 
+  /** Merge the ticked rows into the one seen the longest (several recognition numbers, one person). */
   const handleMerge = async () => {
-    if (!projectState) return;
-    const intoId = Number(mergeInto);
-    const fromIds = mergeFrom
-      .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => !Number.isNaN(n) && n > 0);
-    if (Number.isNaN(intoId) || !fromIds.length) return;
+    if (!projectState || checked.length < 2) return;
+    const rows = teamPlayers.filter((p: any) => checked.includes(p.player_key));
+    rows.sort((a: any, b: any) => (b.visible_ratio ?? 0) - (a.visible_ratio ?? 0));
+    const intoId = Number(rows[0].track_ids?.[0]);
+    const fromIds = rows.slice(1).flatMap((r: any) => (r.track_ids ?? []).map(Number));
+    if (!fromIds.length || Number.isNaN(intoId)) return;
     const nextMerges = [...(projectState.id_merges ?? []), { into: intoId, from: fromIds, t: 0 }];
     await applyPatch({ id_merges: nextMerges });
-    setMergeInto('');
-    setMergeFrom('');
-  };
-
-  const toggleAttackDirection = async () => {
-    if (!projectState) return;
-    const next = dir === 'ltr' ? 'rtl' : 'ltr';
-    const nextPeriods = (
-      projectState.periods ?? [{ period: 1, start_sec: 0, end_sec: 30, home_attack_direction: next }]
-    ).map((p: any, i: number) => (i === 0 ? { ...p, home_attack_direction: next } : p));
-    await applyPatch({ periods: nextPeriods });
+    setChecked([]);
   };
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[13px] text-ink-2">
-          홈 공격 방향: 영상 기준 <span className="text-ink">{dir === 'ltr' ? '왼쪽 → 오른쪽' : '오른쪽 → 왼쪽'}</span>
-        </span>
-        <button type="button" onClick={toggleAttackDirection} disabled={!projectState || saving} className="btn-secondary btn-sm">
-          <ArrowLeftRight size={16} strokeWidth={1.5} />
-          방향 바꾸기
-        </button>
-      </div>
-
-      <div className="flex flex-col gap-2 rounded-xl border border-line bg-sunk p-3">
-        <div className="text-[13px] text-ink">같은 선수 합치기</div>
-        <p className="text-[12px] text-muted">
-          선수가 가려지거나 화면 밖으로 나갔다 오면 다른 추적 번호가 붙을 수 있어요. 같은 사람이면 번호를 합쳐 주세요.
+        <p className="max-w-[46ch] text-[12px] leading-relaxed text-muted">
+          선수가 가려졌다 다시 보이면 인식 번호가 새로 붙을 수 있어요. 같은 사람인 줄을 체크하고 합쳐 주세요.
         </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <input value={mergeInto} onChange={(e) => setMergeInto(e.target.value)} placeholder="남길 번호 (예: 12)" className="field w-36" inputMode="numeric" />
-          <span className="text-muted">←</span>
-          <input value={mergeFrom} onChange={(e) => setMergeFrom(e.target.value)} placeholder="합칠 번호 (예: 31, 47)" className="field w-44" />
-          <button type="button" onClick={handleMerge} disabled={!projectState || saving || !mergeInto || !mergeFrom} className="btn-secondary">
-            합치기
-          </button>
+        <div className="flex items-center gap-2">
           {saving && <span className="text-[12px] text-ink-2">다시 계산하는 중</span>}
+          <button type="button" onClick={handleMerge} disabled={!projectState || saving || checked.length < 2} className="btn-secondary btn-sm">
+            <Merge size={16} strokeWidth={1.5} />
+            동일 선수 합치기{checked.length >= 2 ? ` (${checked.length})` : ''}
+          </button>
         </div>
       </div>
 
@@ -116,17 +74,20 @@ export const RosterEditor: React.FC = () => {
         <table className="w-full border-collapse text-left text-[13px]">
           <thead className="sticky top-0 bg-card">
             <tr className="text-[12px] text-muted">
-              <th className="px-3 py-2 font-normal">추적 번호</th>
+              <th className="w-8 px-3 py-2 font-normal">
+                <span className="sr-only">합칠 선수 선택</span>
+              </th>
+              <th className="px-3 py-2 font-normal">인식 번호</th>
               <th className="px-3 py-2 font-normal">등번호</th>
               <th className="px-3 py-2 font-normal">이름</th>
               <th className="px-3 py-2 font-normal">자동 포지션</th>
-              <th className="px-3 py-2 font-normal">직접 지정</th>
+              <th className="px-3 py-2 font-normal">포지션 직접 변경</th>
             </tr>
           </thead>
           <tbody>
             {teamPlayers.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-3 py-4 text-muted">
+                <td colSpan={6} className="px-3 py-4 text-muted">
                   아직 선수가 없어요
                 </td>
               </tr>
@@ -135,6 +96,17 @@ export const RosterEditor: React.FC = () => {
               const rEntry = roster.find((r) => r.player_key === p.player_key);
               return (
                 <tr key={p.player_key} className="border-t border-line hover:bg-raised/40">
+                  <td className="px-3 py-1.5">
+                    <input
+                      type="checkbox"
+                      checked={checked.includes(p.player_key)}
+                      onChange={(e) =>
+                        setChecked((c) => (e.target.checked ? [...c, p.player_key] : c.filter((k) => k !== p.player_key)))
+                      }
+                      className="h-4 w-4 cursor-pointer accent-[#62d6a8]"
+                      aria-label={`인식 번호 ${p.track_ids?.join(', ')} 선택`}
+                    />
+                  </td>
                   <td className="px-3 py-1.5 font-mono text-[12px] tabular-nums text-ink-2">{p.track_ids?.join(', ')}</td>
                   <td className="px-3 py-1.5">
                     <input
@@ -170,7 +142,7 @@ export const RosterEditor: React.FC = () => {
                       value={rEntry?.position_override ?? ''}
                       onChange={(e) => handleRosterChange(p.player_key, { position_override: e.target.value || null })}
                       className="field h-8"
-                      aria-label="포지션 직접 지정"
+                      aria-label="포지션 직접 변경"
                     >
                       <option value="">자동</option>
                       {posKeys.map((pk) => (

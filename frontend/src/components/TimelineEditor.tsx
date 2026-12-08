@@ -24,7 +24,12 @@ export const TimelineEditor: React.FC = () => {
     setPlaybackRate,
     setLoopRange,
     setFreezeFrame,
+    goLive,
   } = useProjectStore();
+  const play = (on: boolean) => {
+    if (on) goLive(); // leaving the settled-formation view: the board follows the video
+    setPlaying(on);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -37,19 +42,19 @@ export const TimelineEditor: React.FC = () => {
         setCurrentTime(currentTime - 0.1);
       } else if (e.key === ' ') {
         e.preventDefault();
-        setPlaying(!playing);
+        play(!playing);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentTime, playing, setCurrentTime, setPlaying]);
+  }, [currentTime, playing, setCurrentTime, setPlaying, goLive]);
 
   return (
     <section className="panel flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3" aria-label="재생">
       <div className="flex items-center gap-1">
         <button
           type="button"
-          onClick={() => setPlaying(!playing)}
+          onClick={() => play(!playing)}
           className="btn-primary h-9 w-9 px-0"
           aria-label={playing ? '일시정지' : '재생'}
           title="재생 / 일시정지 (스페이스)"
@@ -83,18 +88,21 @@ export const TimelineEditor: React.FC = () => {
       </div>
 
       <div className="flex min-w-[220px] flex-1 items-center gap-3">
-        <span className="w-14 text-right font-mono text-[12px] tabular-nums text-ink">{clock(currentTime)}</span>
+        <span className="w-16 shrink-0 whitespace-nowrap text-right font-mono text-[12px] tabular-nums text-ink">{clock(currentTime)}</span>
         <input
           type="range"
           min={0}
           max={duration}
           step={0.1}
           value={currentTime}
-          onChange={(e) => setCurrentTime(Number(e.target.value))}
+          onChange={(e) => {
+            goLive();
+            setCurrentTime(Number(e.target.value));
+          }}
           className="h-1 w-full cursor-pointer accent-[#ededed]"
           aria-label="재생 위치"
         />
-        <span className="w-14 font-mono text-[12px] tabular-nums text-muted">{clock(duration)}</span>
+        <span className="w-16 shrink-0 whitespace-nowrap font-mono text-[12px] tabular-nums text-muted">{clock(duration)}</span>
       </div>
 
       <div className="seg" role="group" aria-label="재생 속도">
