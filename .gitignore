@@ -6,7 +6,8 @@ __pycache__/
 node_modules/
 frontend/dist/
 frontend/src-tauri/target/
-data/
+/data/
+/backend/data/
 *.mp4
 *.mov
 *.mkv
