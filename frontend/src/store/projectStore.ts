@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { getSavedBackendUrl, saveBackendUrl } from '../api/client';
+import { setActiveBackend } from '../api/client';
+import type { ServerKind } from '../api/serverDiscovery';
 import { computeTacticalMetrics } from '../engine/analytics';
 import { type FrameMetaRow, type KeyframeCalib, reprojectTracksWithKeyframes } from '../engine/homography';
 import { generateLiveMatch } from '../engine/liveDemo';
@@ -54,7 +55,9 @@ interface ProjectStore {
   tracks: TrackRow[];
   framesMeta: FrameMetaRow[];
   localVideoUrl: string | null;
+  /** the server in use right now ('' = analysis runs in this browser) */
   backendUrl: string;
+  serverKind: ServerKind | null;
   currentTime: number;
   duration: number;
   playing: boolean;
@@ -89,7 +92,7 @@ interface ProjectStore {
   clearCalibPoints: () => void;
   setBoardOrientation: (o: 'landscape' | 'portrait') => void;
   setAnalysisSummary: (s: ProjectStore['analysisSummary']) => void;
-  setBackendUrl: (url: string) => void;
+  setActiveServer: (url: string, kind: ServerKind | null) => void;
   setLocalVideoUrl: (url: string | null) => void;
   setJobLoaded: (jobId: string | null, metrics: any, projectState: any, tracks: TrackRow[], framesMeta?: FrameMetaRow[]) => void;
   loadDemoLocal: (formation?: FormationName) => { metrics: any; projectState: any };
@@ -121,7 +124,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   tracks: [],
   framesMeta: [],
   localVideoUrl: null,
-  backendUrl: getSavedBackendUrl(),
+  backendUrl: '',
+  serverKind: null,
   currentTime: 0,
   duration: 30,
   playing: false,
@@ -199,9 +203,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
   setAnalysisSummary: (analysisSummary) => set({ analysisSummary }),
 
-  setBackendUrl: (url) => {
-    saveBackendUrl(url);
-    set({ backendUrl: url.trim().replace(/\/+$/, '') });
+  setActiveServer: (url, kind) => {
+    setActiveBackend(url);
+    set({ backendUrl: url.trim().replace(/\/+$/, ''), serverKind: url ? kind : null });
   },
 
   setLocalVideoUrl: (localVideoUrl) => {

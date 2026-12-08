@@ -1,6 +1,7 @@
 import { FolderOpen, Save, Settings, Upload, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import { api } from './api/client';
+import { api, getSavedBackendUrl, saveBackendUrl } from './api/client';
+import { discover, LOCAL_SERVER_URL, onlineServerUrl, probe, type ServerKind } from './api/serverDiscovery';
 import { CalibrationTool } from './components/CalibrationTool';
 import { InsightsPanel } from './components/InsightsPanel';
 import { MetricsPanel } from './components/MetricsPanel';
@@ -28,13 +29,32 @@ const STAGE_LABEL: Record<string, string> = {
   cancelled: '취소됨',
 };
 
+/** Turns server-side failures into something a person can act on. */
+function friendlyJobError(raw?: string | null): string {
+  const m = raw ?? '';
+  if (/confirm you.?re not a bot|sign in|cookies|HTTP Error 403|429/i.test(m)) {
+    return '유튜브가 이 분석 서버의 다운로드를 막았어요. 영상을 내려받아 파일로 올리면 바로 분석해요.';
+  }
+  if (/Video unavailable|Private video|not available/i.test(m)) return '이 유튜브 영상은 열 수 없어요 (비공개이거나 지역 제한).';
+  if (/ffmpeg/i.test(m)) return '영상 변환 도구(ffmpeg)를 찾지 못했어요. 분석 서버를 다시 설치해 주세요.';
+  return `분석이 멈췄어요: ${m || '알 수 없는 오류'}`;
+}
+
+function serverLabel(discovering: boolean, kind: ServerKind | null): string {
+  if (kind === 'online') return '온라인 분석 서버';
+  if (kind === 'local') return '내 컴퓨터 분석 서버';
+  if (kind === 'custom') return '지정한 분석 서버';
+  return discovering ? '분석 서버 찾는 중' : '브라우저에서 분석';
+}
+
 export const App: React.FC = () => {
   const {
     jobId,
     jobStatus,
     backendUrl,
+    serverKind,
     projectState,
-    setBackendUrl,
+    setActiveServer,
     setLocalVideoUrl,
     setJobLoaded,
     loadDemoLocal,
@@ -48,12 +68,12 @@ export const App: React.FC = () => {
   const [ytUrl, setYtUrl] = useState('');
   const [ytStart, setYtStart] = useState(0);
   const [ytEnd, setYtEnd] = useState(300);
-  const [serverDown, setServerDown] = useState(false);
+  const [discovering, setDiscovering] = useState(true);
   const [notice, setNotice] = useState<{ text: string; tone?: 'warn' | 'error' } | null>(null);
   const [activeTab, setActiveTab] = useState<'roster' | 'calibration'>('roster');
   const [mainTab, setMainTab] = useState<'metrics' | 'insights'>('metrics');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [backendDraft, setBackendDraft] = useState(backendUrl);
+  const [backendDraft, setBackendDraft] = useState(getSavedBackendUrl());
   const [connTestMsg, setConnTestMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -75,28 +95,40 @@ export const App: React.FC = () => {
     loadDemoLocal('4-4-2');
   }, [projectState, restoreProjectState, loadDemoLocal]);
 
-  // The server badge only appears when something is wrong
-  useEffect(() => {
-    if (!backendUrl) {
-      setServerDown(false);
-      return;
-    }
-    let alive = true;
-    const check = async () => {
-      try {
-        await api.health();
-        if (alive) setServerDown(false);
-      } catch {
-        if (alive) setServerDown(true);
+  // Find an analysis server on load and keep looking in the background. A server that is in use
+  // stays in use while it answers, so a running job never jumps to another server.
+  const findServer = React.useCallback(
+    async (opts: { includeLocal?: boolean } = {}) => {
+      const cur = useProjectStore.getState().backendUrl;
+      if (cur && !opts.includeLocal && (await probe(cur, 8000))) {
+        setDiscovering(false);
+        return { url: cur, kind: useProjectStore.getState().serverKind ?? ('custom' as ServerKind) };
       }
+      const found = await discover(opts);
+      const now = useProjectStore.getState();
+      if (found) {
+        if (now.backendUrl !== found.url) setActiveServer(found.url, found.kind);
+      } else if (now.backendUrl) {
+        setActiveServer('', null);
+      }
+      setDiscovering(false);
+      return found;
+    },
+    [setActiveServer],
+  );
+
+  useEffect(() => {
+    // look again every 20 s while connected or recently started, then back off to once a minute
+    let misses = 0;
+    let timer = 0;
+    const loop = async () => {
+      const found = await findServer();
+      misses = found ? 0 : misses + 1;
+      timer = window.setTimeout(loop, misses >= 3 ? 60000 : 20000);
     };
-    check();
-    const timer = window.setInterval(check, 15000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [backendUrl]);
+    loop();
+    return () => window.clearTimeout(timer);
+  }, [findServer]);
 
   /** Ask which shirt colour is our team, once, as soon as the server knows the two colours. */
   const askedTeamsRef = React.useRef<string | null>(null);
@@ -156,7 +188,7 @@ export const App: React.FC = () => {
           await onFinished(st.stage);
         } else if (st.stage === 'error' || st.stage === 'cancelled') {
           window.clearInterval(timer);
-          setNotice({ text: `분석이 멈췄어요: ${st.message || st.error || '알 수 없는 오류'}`, tone: 'error' });
+          setNotice({ text: friendlyJobError(st.message || st.error), tone: 'error' });
         }
       } catch {
         // retry on next tick
@@ -170,24 +202,11 @@ export const App: React.FC = () => {
     };
   }, [backendUrl, jobId, jobStatus?.stage, setJobLoaded, setJobStatus]);
 
-  const handleLoadDemo = async (demoForm: FormationName) => {
-    if (backendUrl) {
-      setNotice({ text: '분석 서버에서 예시 경기를 불러오는 중' });
-      try {
-        const res = await api.loadDemo(demoForm, 60);
-        const full = await api.getResult(res.job_id);
-        const tr = await api.getTracks(res.job_id);
-        setJobLoaded(res.job_id, full.metrics, full.project_state, tr.tracks);
-        setJobStatus(full.job);
-        setNotice({ text: `예시 경기 ${demoForm}를 불러왔어요` });
-        return;
-      } catch (err: any) {
-        setNotice({ text: `분석 서버에 연결하지 못해 이 브라우저에서 불러왔어요 (${err.message})`, tone: 'warn' });
-      }
-    }
+  // Sample matches are generated in the browser, so they look the same on every computer
+  const handleLoadDemo = (demoForm: FormationName) => {
     loadDemoLocal(demoForm);
     setAnalysisSummary(null);
-    if (!backendUrl) setNotice({ text: `샘플 경기(우리팀 ${demoForm})를 불러왔어요. 실제 영상이 아닌 연습용 움직임이에요.` });
+    setNotice({ text: `샘플 경기(우리팀 ${demoForm})를 불러왔어요. 실제 영상이 아닌 연습용 움직임이에요.` });
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -249,12 +268,21 @@ export const App: React.FC = () => {
 
   const handleYoutube = async () => {
     if (!ytUrl.trim()) return;
-    if (!backendUrl) {
-      setNotice({
-        text: '유튜브 링크 분석은 내 컴퓨터에서 분석 서버를 켰을 때만 돼요. 지금은 영상 파일을 직접 올려 주세요.',
-        tone: 'warn',
-      });
-      return;
+    if (!useProjectStore.getState().backendUrl) {
+      // the online server sleeps when nobody uses it: give it time to wake up
+      setNotice({ text: '분석 서버를 깨우는 중이에요. 처음엔 30초쯤 걸릴 수 있어요.' });
+      let found = await findServer({ includeLocal: true });
+      for (let k = 0; !found && onlineServerUrl() && k < 4; k += 1) {
+        await new Promise((r) => setTimeout(r, 5000));
+        found = await findServer();
+      }
+      if (!found) {
+        setNotice({
+          text: '지금 연결되는 분석 서버가 없어 유튜브 링크를 받을 수 없어요. 영상 파일을 올리면 이 브라우저에서 바로 분석해요.',
+          tone: 'warn',
+        });
+        return;
+      }
     }
     setNotice({ text: '유튜브에서 구간을 받는 중' });
     try {
@@ -312,21 +340,20 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {serverDown && (
-            <button
-              type="button"
-              onClick={() => {
-                setBackendDraft(backendUrl);
-                setConnTestMsg(null);
-                setSettingsOpen(true);
-              }}
-              className="inline-flex h-8 items-center gap-2 rounded-md border border-danger/40 px-2.5 text-[12px] text-[#ff8a8e]"
-              title="분석 서버 설정 열기"
-            >
-              <span className="team-dot bg-danger" />
-              분석 서버 연결 안 됨
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setBackendDraft(getSavedBackendUrl());
+              setConnTestMsg(null);
+              setSettingsOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-2 rounded-md border border-line px-2.5 text-[12px] text-ink-2 hover:text-ink"
+            title="분석 서버 상태"
+            data-testid="server-status"
+          >
+            <span className={`team-dot ${backendUrl ? 'bg-accent' : 'bg-muted'}`} />
+            {serverLabel(discovering, serverKind)}
+          </button>
           <select
             value=""
             onChange={(e) => {
@@ -383,51 +410,42 @@ export const App: React.FC = () => {
               </button>
             </div>
             <p className="text-[13px] leading-relaxed text-ink-2">
-              비워 두면 지금 이 브라우저 안에서 바로 분석해요. 설치할 것은 없어요. 유튜브 링크 분석이나 90분 전체 경기처럼 큰 작업은 내 컴퓨터에서 분석 서버를 켠 뒤 주소를 넣어 주세요.
+              접속하면 분석 서버를 자동으로 찾아 연결해요. 온라인 서버, 내 컴퓨터 서버 순서로 찾고, 둘 다 없으면 이 브라우저 안에서 분석해요. 영상 올리기, 전술판, 분석 인사이트는 어느 쪽이든 똑같이 쓸 수 있어요.
             </p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border border-line px-3 py-2.5 text-[13px]">
+              <dt className="text-muted">지금</dt>
+              <dd className="text-ink" data-testid="server-now">
+                {serverLabel(discovering, serverKind)}
+                {backendUrl && <span className="ml-2 font-mono text-[12px] text-muted">{backendUrl}</span>}
+              </dd>
+              <dt className="text-muted">온라인 서버</dt>
+              <dd className="font-mono text-[12px] text-ink-2">{onlineServerUrl() || '설정 안 됨'}</dd>
+              <dt className="text-muted">내 컴퓨터</dt>
+              <dd className="font-mono text-[12px] text-ink-2">{LOCAL_SERVER_URL}</dd>
+            </dl>
             <label className="flex flex-col gap-2">
-              <span className="label">분석 서버 주소</span>
+              <span className="label">직접 지정할 서버 주소 (보통은 비워 두세요)</span>
               <input
                 value={backendDraft}
                 onChange={(e) => {
                   setBackendDraft(e.target.value);
                   setConnTestMsg(null);
                 }}
-                placeholder="예: http://127.0.0.1:8000"
+                placeholder="비워 두면 자동으로 찾아요"
                 className="field"
               />
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setBackendDraft('http://127.0.0.1:8000');
-                  setConnTestMsg(null);
-                }}
-                className="btn-ghost btn-sm"
-              >
-                내 컴퓨터 주소 넣기
-              </button>
-              <button
-                type="button"
                 onClick={async () => {
-                  const target = backendDraft.trim().replace(/\/+$/, '');
-                  if (!target) {
-                    setConnTestMsg('주소가 비어 있어 브라우저에서 분석해요');
-                    return;
-                  }
-                  setConnTestMsg('연결 확인 중');
-                  try {
-                    const r = await fetch(`${target}/health`);
-                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                    setConnTestMsg('연결됐어요. 저장을 누르면 적용돼요.');
-                  } catch (err: any) {
-                    setConnTestMsg(`연결하지 못했어요 (${err.message}). 분석 서버 창이 켜져 있는지 확인해 주세요.`);
-                  }
+                  setConnTestMsg('분석 서버를 찾는 중');
+                  const found = await findServer({ includeLocal: true });
+                  setConnTestMsg(found ? `연결했어요 (${serverLabel(false, found.kind)})` : '연결되는 서버가 없어 브라우저에서 분석해요');
                 }}
                 className="btn-secondary btn-sm"
               >
-                연결 확인
+                다시 찾기
               </button>
             </div>
             {connTestMsg && <p className="text-[13px] text-ink-2">{connTestMsg}</p>}
@@ -452,17 +470,15 @@ export const App: React.FC = () => {
               </div>
             )}
             <p className="text-[12px] leading-relaxed text-muted">
-              분석 서버 켜는 법: 저장소의 <span className="font-mono">scripts\start_backend.bat</span>을 두 번 클릭하면 처음 한 번 필요한 설치까지 자동으로 하고 켜져요.
+              내 컴퓨터 서버는 더 큰 영상(90분 경기)에 좋아요. 저장소의 <span className="font-mono">scripts\start_backend.bat</span>을 두 번 클릭하면 켜지고, 이 사이트가 알아서 찾아요.
             </p>
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
                 onClick={() => {
                   localStorage.removeItem('tactix_last_project_state');
-                  setBackendUrl('');
-                  setBackendDraft('');
                   setSettingsOpen(false);
-                  setNotice({ text: '저장된 작업을 지우고 브라우저 분석으로 돌아왔어요' });
+                  setNotice({ text: '저장된 작업을 지웠어요' });
                 }}
                 className="btn-ghost text-danger hover:text-danger"
               >
@@ -474,10 +490,12 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setBackendUrl(backendDraft);
+                  onClick={async () => {
+                    saveBackendUrl(backendDraft);
                     setSettingsOpen(false);
-                    setNotice({ text: backendDraft.trim() ? `분석 서버에 연결했어요 (${backendDraft.trim()})` : '브라우저에서 분석해요' });
+                    setDiscovering(true);
+                    const found = await findServer({ includeLocal: true });
+                    setNotice({ text: found ? `분석 서버에 연결했어요 (${serverLabel(false, found.kind)})` : '연결되는 서버가 없어 브라우저에서 분석해요' });
                   }}
                   className="btn-primary"
                 >
@@ -494,7 +512,7 @@ export const App: React.FC = () => {
         <input
           value={ytUrl}
           onChange={(e) => setYtUrl(e.target.value)}
-          placeholder={backendUrl ? 'https://youtu.be/…' : '분석 서버를 켜면 쓸 수 있어요 (설정)'}
+          placeholder="https://youtu.be/…"
           className="field h-8 min-w-[220px] flex-1"
           aria-label="유튜브 링크"
         />

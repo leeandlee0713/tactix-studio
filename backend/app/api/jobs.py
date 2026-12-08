@@ -350,5 +350,9 @@ def set_team_setup(job_id: str, req: TeamSetupRequest, mgr: JobManager = Depends
         if hx and state.get("teams", {}).get(side) is not None:
             state["teams"][side]["color"] = hx
     save_project_state(state, base_dir=mgr.base_dir)
-    metrics = mgr.recalculate_job(job_id)
+    # Chosen while the video is still being analysed: the pipeline picks the choice up when it
+    # assigns teams, so there is nothing to recalculate yet (partial tracks would only be overwritten).
+    job_now = mgr.get_job(job_id)
+    finished = job_now is None or job_now.stage in ("done", "needs_calibration")
+    metrics = mgr.recalculate_job(job_id) if finished else None
     return {"job_id": job_id, "swapped": swap, **_team_setup_payload(state), "metrics": metrics}

@@ -18,9 +18,19 @@ export function saveBackendUrl(url: string): void {
   }
 }
 
+/** The server the app is talking to right now (found by serverDiscovery), not the saved preference. */
+let activeBase = '';
+
+export function setActiveBackend(url: string): void {
+  activeBase = url.trim().replace(/\/+$/, '');
+}
+
+export function getActiveBackend(): string {
+  return activeBase;
+}
+
 function apiUrl(path: string): string {
-  const base = getSavedBackendUrl();
-  return base ? `${base}${path}` : path;
+  return activeBase ? `${activeBase}${path}` : path;
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
