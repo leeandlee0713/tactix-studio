@@ -283,11 +283,21 @@ def process_video_sync(
 
         write_all_chunks(project_dir_path, enriched, full_frames)
 
+    # Persist auto-detected pitch keyframe when user hasn't supplied manual keyframes yet. Skipped when the
+    # broadcast camera model placed the players: the turf trapezoid shows only the part of the pitch the
+    # camera sees, so storing it as a keyframe would pin a panning camera to one view again.
+    if camera_summary is None and not state.get("calibration", {}).get("keyframes") and homog.auto_keyframes:
+        state.setdefault("calibration", {})["keyframes"] = [homog.auto_keyframes[0]]
+
     save_project_state(state)
     save_metrics(state["project_id"], metrics)
     return {
         "metrics": metrics,
-        "needs_calibration_at": homog.flagged_timestamps,
+        "needs_calibration_at": (
+            homog.flagged_timestamps
+            if camera_summary is None or camera_summary["touchline_ratio"] < 0.5
+            else []
+        ),
         "camera": camera_summary,
     }
 
@@ -326,7 +336,7 @@ async def run_video_pipeline(
             stage="needs_calibration",
             progress=0.9,
             needs_calibration_at=res["needs_calibration_at"],
-            message="Low homography quality detected; please calibrate keyframes",
+            message="경기장 자동 인식이 불안정합니다. '위치 맞추기' 탭에서 영상 속 경기장 지점을 4곳 이상 찍어 맞춰 주세요.",
         )
     else:
-        await mgr.emit(job, stage="done", progress=1.0, message="Analysis complete")
+        await mgr.emit(job, stage="done", progress=1.0, message="분석 완료")

@@ -100,6 +100,83 @@ def homography_line_quality(bgr_frame: np.ndarray, H: np.ndarray) -> float:
     return round(float(np.clip(score, 0.0, 1.0)), 4)
 
 
+def _extract_pitch_hull(bgr_frame: np.ndarray) -> tuple[np.ndarray | None, float]:
+    """Extract the largest green-turf convex hull and its area fraction of the frame."""
+    h, w = bgr_frame.shape[:2]
+    hsv = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2HSV)
+    grass = cv2.inRange(hsv, np.array([25, 25, 30]), np.array([95, 255, 255]))
+    grass = cv2.morphologyEx(grass, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    grass = cv2.morphologyEx(grass, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    cnts, _ = cv2.findContours(grass, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None, 0.0
+    largest = max(cnts, key=cv2.contourArea)
+    hull = cv2.convexHull(largest)
+    area_ratio = float(cv2.contourArea(hull)) / float(max(1, h * w))
+    return hull, area_ratio
+
+
+def homography_turf_quality(bgr_frame: np.ndarray, H: np.ndarray) -> float:
+    """Measure IoU between the green pitch hull and the 105x68m pitch projected by H^-1."""
+    h, w = bgr_frame.shape[:2]
+    hull, area_ratio = _extract_pitch_hull(bgr_frame)
+    if hull is None or area_ratio < 0.15:
+        return 0.0
+    try:
+        H_inv = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        return 0.0
+    world_corners = np.array([[0.0, 0.0], [PITCH_L, 0.0], [PITCH_L, PITCH_W], [0.0, PITCH_W]], dtype=np.float64)
+    img_corners = project_points(H_inv, world_corners)
+    if not np.all(np.isfinite(img_corners)):
+        return 0.0
+    quad = np.clip(np.round(img_corners), [-w, -h], [2 * w, 2 * h]).astype(np.int32)
+    quad_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillConvexPoly(quad_mask, quad, 255)
+    hull_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillConvexPoly(hull_mask, hull.astype(np.int32), 255)
+    union = int(np.count_nonzero(cv2.bitwise_or(quad_mask, hull_mask)))
+    if union == 0:
+        return 0.0
+    inter = int(np.count_nonzero(cv2.bitwise_and(quad_mask, hull_mask)))
+    return round(float(inter / union), 4)
+
+
+def estimate_pitch_quad_homography(
+    bgr_frame: np.ndarray,
+) -> tuple[np.ndarray, list[list[float]], list[list[float]], float] | None:
+    """
+    Automatically fit a 4-point perspective homography from the dominant green turf trapezoid.
+    Returns `(H, image_pts, pitch_pts, turf_iou)` or None when no reliable pitch is visible.
+    """
+    h, w = bgr_frame.shape[:2]
+    hull, area_ratio = _extract_pitch_hull(bgr_frame)
+    if hull is None or area_ratio < 0.18:
+        return None
+    pts = hull.reshape(-1, 2).astype(np.float64)
+    if len(pts) < 4:
+        return None
+    nx, ny = pts[:, 0] / max(1.0, float(w)), pts[:, 1] / max(1.0, float(h))
+    tl = pts[int(np.argmin(nx + ny))]
+    tr = pts[int(np.argmax(nx - ny))]
+    br = pts[int(np.argmax(nx + ny))]
+    bl = pts[int(np.argmin(nx - ny))]
+    quad = np.array([tl, tr, br, bl], dtype=np.float64)
+    quad_area = float(cv2.contourArea(quad.astype(np.float32)))
+    if quad_area < 0.12 * h * w:
+        return None
+    pitch_pts = [[0.0, 0.0], [float(PITCH_L), 0.0], [float(PITCH_L), float(PITCH_W)], [0.0, float(PITCH_W)]]
+    try:
+        H = compute_homography(quad, pitch_pts)
+    except Exception:
+        return None
+    turf_iou = homography_turf_quality(bgr_frame, H)
+    if turf_iou < 0.65:
+        return None
+    image_pts = [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in quad]
+    return H, image_pts, pitch_pts, turf_iou
+
+
 class HomographyPropagator:
     """
     Maintain current H across frames using player-masked LK optical flow on turf/line features (SPEC 8.1.2).
@@ -110,6 +187,7 @@ class HomographyPropagator:
         self.low_quality_thresh = low_quality_thresh
         self.low_duration_sec = low_duration_sec
         self.keyframes: list[tuple[float, np.ndarray]] = []
+        self.auto_keyframes: list[dict[str, Any]] = []
         self._prev_gray: np.ndarray | None = None
         self._prev_H: np.ndarray | None = None
         self._low_since: float | None = None
@@ -149,18 +227,24 @@ class HomographyPropagator:
         if kf_match is not None:
             H = kf_match.copy()
         elif scene_cut or self._prev_H is None or self._prev_gray is None:
-            # Find nearest prior keyframe or fallback default
+            # Find nearest prior keyframe, auto-fit green pitch trapezoid, or fallback default
             prior = [kH for kt, kH in self.keyframes if kt <= t]
             if prior:
                 H = prior[-1].copy()
             elif default_H is not None:
                 H = default_H.copy()
             else:
-                # Default full-frame affine mapping image -> 105x68
-                H = compute_homography(
-                    [[0, 0], [w, 0], [w, h], [0, h]],
-                    [[0, 0], [PITCH_L, 0], [PITCH_L, PITCH_W], [0, PITCH_W]],
-                )
+                auto = estimate_pitch_quad_homography(bgr_frame)
+                if auto is not None:
+                    H, img_pts, p_pts, _ = auto
+                    if not self.auto_keyframes or abs(t - self.auto_keyframes[-1]["t"]) >= 2.0:
+                        self.auto_keyframes.append({"t": round(float(t), 2), "image_pts": img_pts, "pitch_pts": p_pts})
+                else:
+                    # Default full-frame affine mapping image -> 105x68
+                    H = compute_homography(
+                        [[0, 0], [w, 0], [w, h], [0, h]],
+                        [[0, 0], [PITCH_L, 0], [PITCH_L, PITCH_W], [0, PITCH_W]],
+                    )
         else:
             # Propagate prev_H via LK optical flow on non-player corners
             mask = self._player_mask((h, w), player_boxes)
@@ -176,8 +260,25 @@ class HomographyPropagator:
                         if dH is not None:
                             H = self._prev_H @ dH
 
-        # Evaluate quality (if keyframe explicitly supplied at t, trust >= 0.9; else compute line mask overlap)
-        quality = 0.95 if kf_match is not None else homography_line_quality(bgr_frame, H)
+        # Evaluate quality: trust explicit keyframe >= 0.9, otherwise combine pitch-line & green-turf alignment
+        if kf_match is not None:
+            quality = 0.95
+        else:
+            line_q = homography_line_quality(bgr_frame, H)
+            turf_q = homography_turf_quality(bgr_frame, H)
+            if turf_q >= 0.65:
+                quality = max(line_q, round(float(np.clip(0.85 * turf_q + 0.15 * line_q, 0.0, 1.0)), 4))
+            else:
+                # Re-anchor once if LK flow drifted off the visible pitch
+                auto_re = estimate_pitch_quad_homography(bgr_frame) if not self.keyframes else None
+                if auto_re is not None:
+                    H, img_pts, p_pts, re_turf = auto_re
+                    line_q = homography_line_quality(bgr_frame, H)
+                    quality = max(line_q, round(float(np.clip(0.85 * re_turf + 0.15 * line_q, 0.0, 1.0)), 4))
+                    if not self.auto_keyframes or abs(t - self.auto_keyframes[-1]["t"]) >= 2.0:
+                        self.auto_keyframes.append({"t": round(float(t), 2), "image_pts": img_pts, "pitch_pts": p_pts})
+                else:
+                    quality = line_q
         needs_cal = False
         if quality < self.low_quality_thresh:
             if self._low_since is None:

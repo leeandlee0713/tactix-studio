@@ -25,6 +25,8 @@ export const CalibrationTool: React.FC = () => {
     setProjectState,
     setJobLoaded,
     setPlaying,
+    jobStatus,
+    setJobStatus,
   } = useProjectStore();
   const [landmarkId, setLandmarkId] = useState(LANDMARKS[0].id);
   const [status, setStatus] = useState<string | null>(null);
@@ -77,6 +79,9 @@ export const CalibrationTool: React.FC = () => {
           if (res.keyframes && projectState) {
             setProjectState({ ...projectState, calibration: { ...(projectState.calibration ?? {}), keyframes: res.keyframes } });
           }
+        }
+        if (jobStatus?.stage === 'needs_calibration') {
+          setJobStatus({ ...jobStatus, stage: 'done', progress: 1, message: '위치를 맞추고 지표를 다시 계산했어요' });
         }
         setStatus(`${kf.t}초 장면 기준으로 맞췄어요`);
         clearCalibPoints();
