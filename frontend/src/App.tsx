@@ -55,14 +55,20 @@ export const App: React.FC = () => {
 
   // WebSocket + HTTP polling fallback when optional backend job is running
   useEffect(() => {
-    if (!backendUrl || !jobId || !jobStatus || ['done', 'error', 'cancelled'].includes(jobStatus.stage)) return;
+    if (!backendUrl || !jobId || !jobStatus || ['done', 'needs_calibration', 'error', 'cancelled'].includes(jobStatus.stage)) return;
     let closed = false;
-    const onFinished = async () => {
+    const onFinished = async (stage: string) => {
       if (closed) return;
       const res = await api.getResult(jobId);
       const tr = await api.getTracks(jobId);
       setJobLoaded(jobId, res.metrics, res.project_state, tr.tracks);
       setJobStatus(res.job);
+      if (stage === 'needs_calibration') {
+        setActiveTab('calibration');
+        setNotice('분석 완료 (호모그래피 품질이 낮아 4점 보정을 권장합니다).');
+      } else {
+        setNotice('영상 분석이 완료되었습니다.');
+      }
     };
 
     const wsBase = backendUrl.replace(/^http/i, 'ws');
@@ -73,7 +79,7 @@ export const App: React.FC = () => {
         const msg = JSON.parse(ev.data);
         setJobStatus(msg);
         if (msg.stage === 'done' || msg.stage === 'needs_calibration') {
-          await onFinished();
+          await onFinished(msg.stage);
         }
       };
     } catch {
@@ -87,7 +93,7 @@ export const App: React.FC = () => {
         setNotice(null);
         if (st.stage === 'done' || st.stage === 'needs_calibration') {
           window.clearInterval(timer);
-          await onFinished();
+          await onFinished(st.stage);
         } else if (st.stage === 'error' || st.stage === 'cancelled') {
           window.clearInterval(timer);
           setNotice(`작업 실패 (${st.stage}): ${st.message || st.error || '알 수 없는 오류'}`);
@@ -419,7 +425,7 @@ export const App: React.FC = () => {
               ? `[${jobStatus.stage}] ${jobStatus.message || notice || ''}`
               : notice}
           </span>
-          {jobStatus && jobStatus.stage !== 'done' && jobStatus.stage !== 'error' && (
+          {jobStatus && !['done', 'needs_calibration', 'error', 'cancelled'].includes(jobStatus.stage) && (
             <span className="text-[#22e1ff] font-mono">{Math.round((jobStatus.progress ?? 0) * 100)}%</span>
           )}
         </div>
