@@ -22,6 +22,7 @@ const POLYLINES = pitchPolylines(1.5);
 export const VideoWorkspace: React.FC = () => {
   const {
     jobId,
+    jobStatus,
     backendUrl,
     localVideoUrl,
     projectState,
@@ -64,9 +65,13 @@ export const VideoWorkspace: React.FC = () => {
     else v.pause();
   }, [currentTime, playing, playbackRate, freezeFrame]);
 
+  // The server can only stream the video once the job has finished downloading it
+  const videoReady = !jobStatus || ['done', 'needs_calibration'].includes(jobStatus.stage);
   const videoSrc =
     localVideoUrl ||
-    (backendUrl && jobId && projectState?.source?.type !== 'dataset' ? `${backendUrl}/api/jobs/${jobId}/video` : null);
+    (backendUrl && jobId && videoReady && projectState?.source?.type !== 'dataset'
+      ? `${backendUrl}/api/jobs/${jobId}/video`
+      : null);
 
   // Stage geometry: 16:9 box, video drawn with object-contain
   const stageW = Math.max(1, boxW);
@@ -223,6 +228,7 @@ export const VideoWorkspace: React.FC = () => {
       <div ref={boxRef} className="relative mx-4 mt-3 overflow-hidden rounded-xl bg-sunk" style={{ height: stageH || undefined, aspectRatio: stageH ? undefined : '16 / 9' }}>
         {videoSrc ? (
           <video
+            key={videoSrc}
             ref={videoRef}
             src={videoSrc}
             className="absolute inset-0 h-full w-full object-contain"

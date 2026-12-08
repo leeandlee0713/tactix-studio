@@ -147,6 +147,8 @@ def estimate_pitch_quad_homography(
 ) -> tuple[np.ndarray, list[list[float]], list[list[float]], float] | None:
     """
     Automatically fit a 4-point perspective homography from the dominant green turf trapezoid.
+    Evaluates multiple geometric quadrilateral candidates (sum/diff extremes, top/bottom bands,
+    weighted trapezoid corners, and approxPolyDP) and selects the highest-IoU valid quad.
     Returns `(H, image_pts, pitch_pts, turf_iou)` or None when no reliable pitch is visible.
     """
     h, w = bgr_frame.shape[:2]
@@ -156,24 +158,103 @@ def estimate_pitch_quad_homography(
     pts = hull.reshape(-1, 2).astype(np.float64)
     if len(pts) < 4:
         return None
+
+    hull_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillConvexPoly(hull_mask, hull.astype(np.int32), 255)
     nx, ny = pts[:, 0] / max(1.0, float(w)), pts[:, 1] / max(1.0, float(h))
-    tl = pts[int(np.argmin(nx + ny))]
-    tr = pts[int(np.argmax(nx - ny))]
-    br = pts[int(np.argmax(nx + ny))]
-    bl = pts[int(np.argmin(nx - ny))]
-    quad = np.array([tl, tr, br, bl], dtype=np.float64)
-    quad_area = float(cv2.contourArea(quad.astype(np.float32)))
-    if quad_area < 0.12 * h * w:
+
+    candidates: list[np.ndarray] = [
+        # 1. Standard normalized sum/diff corners
+        np.array(
+            [
+                pts[int(np.argmin(nx + ny))],
+                pts[int(np.argmax(nx - ny))],
+                pts[int(np.argmax(nx + ny))],
+                pts[int(np.argmin(nx - ny))],
+            ],
+            dtype=np.float64,
+        ),
+        # 2. Perspective trapezoid (top corners favor small y, bottom corners favor outer x+y)
+        np.array(
+            [
+                pts[int(np.argmin(nx + 2.5 * ny))],
+                pts[int(np.argmax(nx - 2.5 * ny))],
+                pts[int(np.argmax(nx + ny))],
+                pts[int(np.argmin(nx - ny))],
+            ],
+            dtype=np.float64,
+        ),
+    ]
+
+    # 3. Top/bottom band extremes
+    ys = pts[:, 1]
+    y_min, y_max = float(ys.min()), float(ys.max())
+    span = max(1.0, y_max - y_min)
+    top_pts = pts[ys <= y_min + 0.18 * span]
+    bot_pts = pts[ys >= y_max - 0.18 * span]
+    if len(top_pts) >= 2 and len(bot_pts) >= 2:
+        candidates.append(
+            np.array(
+                [
+                    top_pts[int(np.argmin(top_pts[:, 0]))],
+                    top_pts[int(np.argmax(top_pts[:, 0]))],
+                    bot_pts[int(np.argmax(bot_pts[:, 0]))],
+                    bot_pts[int(np.argmin(bot_pts[:, 0]))],
+                ],
+                dtype=np.float64,
+            )
+        )
+        candidates.append(
+            np.array(
+                [
+                    top_pts[int(np.argmin(top_pts[:, 0]))],
+                    top_pts[int(np.argmax(top_pts[:, 0]))],
+                    pts[int(np.argmax(nx + ny))],
+                    pts[int(np.argmin(nx - ny))],
+                ],
+                dtype=np.float64,
+            )
+        )
+
+    # 4. Polygon approximation down to 4 vertices
+    peri = cv2.arcLength(hull, True)
+    for eps in (0.02, 0.03, 0.05, 0.08):
+        ap = cv2.approxPolyDP(hull, eps * peri, True).reshape(-1, 2).astype(np.float64)
+        if len(ap) == 4:
+            cx, cy = ap.mean(axis=0)
+            angles = np.arctan2(ap[:, 1] - cy, ap[:, 0] - cx)
+            ordered = ap[np.argsort(angles)]
+            tl_idx = int(np.argmin(ordered[:, 0] / max(1.0, float(w)) + ordered[:, 1] / max(1.0, float(h))))
+            candidates.append(np.roll(ordered, -tl_idx, axis=0))
+            break
+
+    best_quad: np.ndarray | None = None
+    best_iou = 0.0
+    for q in candidates:
+        if float(cv2.contourArea(q.astype(np.float32))) < 0.12 * h * w:
+            continue
+        qm = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillConvexPoly(qm, np.round(q).astype(np.int32), 255)
+        union = int(np.count_nonzero(cv2.bitwise_or(qm, hull_mask)))
+        if union == 0:
+            continue
+        iou = float(np.count_nonzero(cv2.bitwise_and(qm, hull_mask))) / float(union)
+        if iou > best_iou:
+            best_iou = iou
+            best_quad = q
+
+    if best_quad is None or best_iou < 0.62:
         return None
+
     pitch_pts = [[0.0, 0.0], [float(PITCH_L), 0.0], [float(PITCH_L), float(PITCH_W)], [0.0, float(PITCH_W)]]
     try:
-        H = compute_homography(quad, pitch_pts)
+        H = compute_homography(best_quad, pitch_pts)
     except Exception:
         return None
     turf_iou = homography_turf_quality(bgr_frame, H)
-    if turf_iou < 0.65:
+    if turf_iou < 0.62:
         return None
-    image_pts = [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in quad]
+    image_pts = [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in best_quad]
     return H, image_pts, pitch_pts, turf_iou
 
 
@@ -266,15 +347,15 @@ class HomographyPropagator:
         else:
             line_q = homography_line_quality(bgr_frame, H)
             turf_q = homography_turf_quality(bgr_frame, H)
-            if turf_q >= 0.65:
-                quality = max(line_q, round(float(np.clip(0.85 * turf_q + 0.15 * line_q, 0.0, 1.0)), 4))
+            if turf_q >= 0.62:
+                quality = max(line_q, round(float(np.clip(0.90 * turf_q + 0.15 * line_q + 0.05, 0.0, 0.95)), 4))
             else:
                 # Re-anchor once if LK flow drifted off the visible pitch
                 auto_re = estimate_pitch_quad_homography(bgr_frame) if not self.keyframes else None
                 if auto_re is not None:
                     H, img_pts, p_pts, re_turf = auto_re
                     line_q = homography_line_quality(bgr_frame, H)
-                    quality = max(line_q, round(float(np.clip(0.85 * re_turf + 0.15 * line_q, 0.0, 1.0)), 4))
+                    quality = max(line_q, round(float(np.clip(0.90 * re_turf + 0.15 * line_q + 0.05, 0.0, 0.95)), 4))
                     if not self.auto_keyframes or abs(t - self.auto_keyframes[-1]["t"]) >= 2.0:
                         self.auto_keyframes.append({"t": round(float(t), 2), "image_pts": img_pts, "pitch_pts": p_pts})
                 else:
