@@ -1,0 +1,32 @@
+# Analytics thresholds (SPEC 8.2). All values may be tuned; record changes in HANDOFF.md [결정 로그].
+pitch:
+  length_m: 105.0
+  width_m: 68.0
+
+valid_frame:
+  min_homography_quality: 0.6
+  min_visible_players: 6
+
+possession:
+  control_radius_m: 2.5        # d <= 2.5m → candidate
+  confirm_sec: 0.5             # candidate must persist this long
+  hold_sec: 2.0                # keep last owner while ball is free
+  ball_missing_dead_sec: 1.0   # ball missing longer than this → dead
+
+roles:
+  max_field_slots: 10
+  k_quantile: 0.8
+  gate_m: 28.0
+  iterations: 10
+  free_role_threshold: 0.5
+
+formation:
+  min_slot_observed_ratio: 0.3
+  min_slots: 8
+  four_line_cost_per_player: 6.0
+  four_line_cost_ratio: 0.4
+
+zones:
+  include_airborne: false
+
+min_sample_sec: 5.0

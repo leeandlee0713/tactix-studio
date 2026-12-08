@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tactix.studio/schemas/tactical_metrics.schema.json",
+  "title": "TacticalMetrics",
+  "description": "Output of the analytics engine (SPEC 6.2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "segment", "quality", "possession", "teams"],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.\\d+\\.\\d+$" },
+    "segment": { "$ref": "#/$defs/Segment" },
+    "quality": { "$ref": "#/$defs/Quality" },
+    "possession": { "$ref": "#/$defs/Possession" },
+    "teams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["home", "away"],
+      "properties": {
+        "home": { "$ref": "#/$defs/TeamMetrics" },
+        "away": { "$ref": "#/$defs/TeamMetrics" }
+      }
+    }
+  },
+  "$defs": {
+    "Segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "start_sec", "end_sec", "periods"],
+      "properties": {
+        "label": { "type": "string" },
+        "start_sec": { "type": "number" },
+        "end_sec": { "type": "number" },
+        "periods": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 2 } }
+      }
+    },
+    "Quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["valid_frame_ratio", "mean_homography_quality", "ball_detected_ratio"],
+      "properties": {
+        "valid_frame_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_homography_quality": { "type": "number", "minimum": 0, "maximum": 1 },
+        "ball_detected_ratio": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "Possession": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["home_sec", "away_sec", "contested_sec", "loose_sec", "dead_sec"],
+      "properties": {
+        "home_sec": { "type": "number", "minimum": 0 },
+        "away_sec": { "type": "number", "minimum": 0 },
+        "contested_sec": { "type": "number", "minimum": 0 },
+        "loose_sec": { "type": "number", "minimum": 0 },
+        "dead_sec": { "type": "number", "minimum": 0 }
+      }
+    },
+    "Point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+    },
+    "Coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mean_visible_field_players", "frames_used"],
+      "properties": {
+        "mean_visible_field_players": { "type": "number", "minimum": 0 },
+        "frames_used": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "FormationPhase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["string", "lines", "confidence"],
+      "properties": {
+        "string": { "type": ["string", "null"] },
+        "lines": { "type": ["integer", "null"] },
+        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "Formation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["in_possession", "out_of_possession"],
+      "properties": {
+        "overall": { "$ref": "#/$defs/FormationPhase" },
+        "in_possession": { "$ref": "#/$defs/FormationPhase" },
+        "out_of_possession": { "$ref": "#/$defs/FormationPhase" }
+      }
+    },
+    "Occupant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["player_key", "time_share"],
+      "properties": {
+        "player_key": { "type": "string" },
+        "time_share": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "Role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "position", "position_ko", "line_group", "avg_x", "avg_y", "in_poss", "out_poss", "occupants", "confidence"],
+      "properties": {
+        "slot": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "position": { "type": "string" },
+        "position_ko": { "type": "string" },
+        "line_group": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "avg_x": { "type": "number" },
+        "avg_y": { "type": "number" },
+        "in_poss": { "anyOf": [{ "$ref": "#/$defs/Point" }, { "type": "null" }] },
+        "out_poss": { "anyOf": [{ "$ref": "#/$defs/Point" }, { "type": "null" }] },
+        "occupants": { "type": "array", "items": { "$ref": "#/$defs/Occupant" } },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "observed_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "default_number": { "type": "integer" }
+      }
+    },
+    "PlayerAvg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["player_key", "track_ids", "jersey_num", "jersey_conf", "label", "primary_position", "position_shares", "line_group", "avg_x", "avg_y", "in_poss_x", "in_poss_y", "out_poss_x", "out_poss_y", "visible_ratio"],
+      "properties": {
+        "player_key": { "type": "string" },
+        "track_ids": { "type": "array", "items": { "type": "integer" } },
+        "jersey_num": { "type": ["integer", "null"] },
+        "jersey_conf": { "type": ["number", "null"] },
+        "label": { "type": "string" },
+        "name": { "type": "string" },
+        "primary_position": { "type": ["string", "null"] },
+        "free_role": { "type": "boolean" },
+        "position_shares": { "type": "object", "additionalProperties": { "type": "number" } },
+        "line_group": { "type": ["integer", "null"] },
+        "avg_x": { "type": "number" },
+        "avg_y": { "type": "number" },
+        "in_poss_x": { "type": ["number", "null"] },
+        "in_poss_y": { "type": ["number", "null"] },
+        "out_poss_x": { "type": ["number", "null"] },
+        "out_poss_y": { "type": ["number", "null"] },
+        "visible_ratio": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "SpacingPhase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["team_width_m", "team_length_m", "horizontal_spacing_m", "vertical_spacing_m", "line_1_to_2_gap_m", "line_2_to_3_gap_m", "defensive_line_height_m"],
+      "properties": {
+        "team_width_m": { "type": ["number", "null"] },
+        "team_length_m": { "type": ["number", "null"] },
+        "horizontal_spacing_m": { "type": ["number", "null"] },
+        "vertical_spacing_m": { "type": ["number", "null"] },
+        "line_1_to_2_gap_m": { "type": ["number", "null"] },
+        "line_2_to_3_gap_m": { "type": ["number", "null"] },
+        "defensive_line_height_m": { "type": ["number", "null"] },
+        "frames_used": { "type": "integer" },
+        "reason": { "type": "string" }
+      }
+    },
+    "Spacing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["in_possession", "out_of_possession"],
+      "properties": {
+        "in_possession": { "$ref": "#/$defs/SpacingPhase" },
+        "out_of_possession": { "$ref": "#/$defs/SpacingPhase" }
+      }
+    },
+    "ZoneStat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sec", "pct"],
+      "properties": { "sec": { "type": "number", "minimum": 0 }, "pct": { "type": "number", "minimum": 0, "maximum": 100 } }
+    },
+    "ZoneBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thirds", "lanes", "zones18"],
+      "properties": {
+        "thirds": { "type": "object", "additionalProperties": { "$ref": "#/$defs/ZoneStat" } },
+        "lanes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/ZoneStat" } },
+        "zones18": { "type": "object", "additionalProperties": { "$ref": "#/$defs/ZoneStat" } },
+        "total_sec": { "type": "number" },
+        "reason": { "type": "string" }
+      }
+    },
+    "BallZoneTime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["in_possession", "out_of_possession_opponent_ball"],
+      "properties": {
+        "in_possession": { "$ref": "#/$defs/ZoneBlock" },
+        "out_of_possession_opponent_ball": { "$ref": "#/$defs/ZoneBlock" }
+      }
+    },
+    "TeamMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coverage", "formation", "roles", "player_avg_positions", "spacing", "ball_zone_time"],
+      "properties": {
+        "coverage": { "$ref": "#/$defs/Coverage" },
+        "formation": { "$ref": "#/$defs/Formation" },
+        "roles": { "type": "array", "items": { "$ref": "#/$defs/Role" } },
+        "player_avg_positions": { "type": "array", "items": { "$ref": "#/$defs/PlayerAvg" } },
+        "spacing": { "$ref": "#/$defs/Spacing" },
+        "ball_zone_time": { "$ref": "#/$defs/BallZoneTime" },
+        "attack_direction": { "type": "object", "additionalProperties": { "type": "string", "enum": ["ltr", "rtl"] } }
+      }
+    }
+  }
+}

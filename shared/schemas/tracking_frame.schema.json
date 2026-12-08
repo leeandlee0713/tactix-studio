@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tactix.studio/schemas/tracking_frame.schema.json",
+  "title": "TrackingRow",
+  "description": "One object in one frame. Doubles as the Parquet column contract for tracks/chunk_{n:04d}.parquet (SPEC 6.1). schema_version 2.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["t", "period", "track_id", "role_slot", "jersey_num", "cls", "team", "x", "y", "px_x", "px_y", "conf", "interpolated", "airborne_suspected"],
+  "properties": {
+    "t": { "type": "number", "description": "Video time in seconds (PTS)", "minimum": 0 },
+    "period": { "type": "integer", "minimum": 1, "maximum": 2 },
+    "track_id": { "type": "integer", "description": "Merged track id. Ball = -1" },
+    "role_slot": { "type": "integer", "minimum": -1, "maximum": 10, "description": "Role slot (GK=0). Unassigned = -1" },
+    "jersey_num": { "type": "integer", "minimum": -1, "maximum": 99, "description": "OCR jersey number this frame, -1 when unknown" },
+    "cls": { "type": "string", "enum": ["player", "goalkeeper", "referee", "ball"] },
+    "team": { "type": "string", "enum": ["home", "away", "none"] },
+    "x": { "type": "number", "description": "Raw pitch x (m), length direction 0..105" },
+    "y": { "type": "number", "description": "Raw pitch y (m), width direction 0..68" },
+    "px_x": { "type": "number" },
+    "px_y": { "type": "number" },
+    "conf": { "type": "number", "minimum": 0, "maximum": 1 },
+    "interpolated": { "type": "boolean" },
+    "airborne_suspected": { "type": "boolean" }
+  },
+  "$defs": {
+    "FrameMeta": {
+      "title": "FrameMeta",
+      "description": "frames/chunk_{n}.parquet row",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["t", "scene_cut", "homography_quality", "H", "visible_home", "visible_away"],
+      "properties": {
+        "t": { "type": "number", "minimum": 0 },
+        "scene_cut": { "type": "boolean" },
+        "homography_quality": { "type": "number", "minimum": 0, "maximum": 1 },
+        "H": { "type": "array", "items": { "type": "number" }, "minItems": 9, "maxItems": 9 },
+        "visible_home": { "type": "integer", "minimum": 0 },
+        "visible_away": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

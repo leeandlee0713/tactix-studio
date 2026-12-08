@@ -1,0 +1,43 @@
+# HANDOFF.md — TactiX Studio
+
+기준 문서: [SPEC.md](./SPEC.md) (v2.2)
+
+## [작업 큐]
+- [x] **WU-0**: 저장소 골격, JSON Schema 3종, 타입 코드 생성기(`scripts/gen_types.{ps1,sh}`), 라이선스 검사기(`scripts/check_licenses.{ps1,sh}`), 계약 테스트(`tests/contract/`)
+- [x] **WU-1**: 합성 데이터 생성기(`tests/fixtures/synthetic/generator.py`), Analytics 엔진(`frames`, `possession`, `formation`, `roles`, `spacing`, `zones`, `engine`), FCY 패리티 테스트(`tests/fcy_parity/`)
+- [x] **WU-2**: Parquet/Project 저장소(`storage/`), `kloppy` 공개 데이터 변환기(`ingest/kloppy_converter.py`), FastAPI 백엔드 & 잡 매니저(`api/`, `jobs/`)
+- [x] **WU-3**: CV 파이프라인 MVP(`ingest/`, `vision/`: 컷 감지, 호모그래피, RT-DETR/YOLOX ONNX 어댑터 + OpenCV 폴백, ByteTrack, 팀 분류, PARSeq OCR 투표, ID 해석) & 텔레스트레이션 MP4 내보내기(`render/video_exporter.py`)
+- [x] **WU-4**: Frontend Studio (`frontend/`: React 18 + TS + Tailwind + Konva `TacticalBoard`, `VideoWorkspace`, `MetricsPanel`, `TimelineEditor`, `CalibrationTool`, `RosterEditor`, `PositionBadge`)
+- [x] **WU-5**: Phase 3 90분 스트리밍 벤치마크(`tests/unit/test_perf_90min.py`), Tauri/PyInstaller 패키징 스캐폴드(`tactix_backend.spec`, `tauri.conf.json`, `scripts/build_{windows,macos}`), 전체 라이선스 게이트 & `THIRD_PARTY.md`
+
+## [완료된 WU]
+- **WU-0 ~ WU-5 전체 구현 및 자동화 검증 게이트 통과 완료 (2026-12-08)**
+
+## [통과한 테스트 명령과 결과]
+1. **타입 코드 생성 (`scripts/gen_types.ps1`)**:
+   - Python Pydantic v2 모델 3종(`backend/app/models/{tracking_frame,tactical_metrics,project_state}.py`) 및 TypeScript 타입 3종(`frontend/src/types/{tracking_frame,tactical_metrics,project_state}.ts`) 생성 완료.
+2. **백엔드 전체 테스트 (`backend\.venv\Scripts\python.exe -m pytest -v -s --tb=short`)**:
+   - **20 / 20 PASSED** (88.38초)
+   - 계약 테스트 3건 (`tests/contract/test_schemas.py`) 통과
+   - FCY 패리티 테스트 (`tests/fcy_parity/test_fcy_parity.py`) 통과
+   - 합성 데이터 정확도(간격 ≤0.1m, 구역 ≤0.1s, `ltr`/`rtl`, 35% 가림 + ±1.5m 잡음에서 4-4-2/4-3-3/4-2-3-1/3-5-2 포지션 인식 ≥90%, 부분 가시성 `null`/coverage, 청크 스트리밍 동등성, 15분 구간 포지션 변화) 6건 통과
+   - FastAPI 엔드포인트·MIME 검증·재계산·다른 폴더 `project_state.json` 복원·MP4 내보내기 2건 통과
+   - `kloppy` 변환기 (완전/부분 가시성) 1건 통과
+   - Vision 파이프라인(컷 감지, 호모그래피 오차 ≤1.5m & `needs_calibration`, 팀 분류 ≥95%, 공 점프 제거/보간, OCR 중복 충돌 해결, 텔레스트레이션 ±3px 내보내기) 6건 통과
+   - **90분(5,400초, 54,000프레임) 스트리밍 메모리 벤치마크**: 피크 RSS **276.4 MB** (`< 2,048 MB` 게이트 통과)
+3. **프론트엔드 검증 (`frontend/`에서 `npm.cmd run typecheck`, `npm.cmd run test`, `npm.cmd run build`)**:
+   - `tsc --noEmit`: 통과 (오류 0건)
+   - `vitest run`: **4 / 4 PASSED** (`src/__tests__/board.test.tsx` — 좌표 회전, 보간+고스트 마커, `PositionBadge` 영어 약어→클릭 한국어 팝오버, `projectStore` 직렬화/복원)
+   - `vite build`: 프로덕션 번들 빌드 완료 (`dist/assets/index-BbdK2Nxx.js`, 482.61 kB)
+4. **라이선스 준수 게이트 (`scripts/check_licenses.ps1`)**:
+   - Python 93개 패키지 및 Frontend 전체 패키지 검사 결과 **런타임 번들 내 GPL/AGPL/NC 0개** 확인.
+
+## [다음 WU / 사용자 후속 작업]
+- **실제 중계 영상 CV 평가 (SPEC 9 Phase 1)**: `backend/tests/cv_eval/`에 사용자가 준비한 5분 평가 클립과 30초 간격 수동 라벨(박스·팀·피치 4점)을 배치하면 실영상 재투영 오차·재현율·OCR 커버리지 측정을 바로 수행할 수 있습니다.
+- **커스텀 ONNX 가중치 사용 시 Windows 참고**: 현재 호스트에 `C:\Windows\System32\vcruntime140_1.dll`이 없어 `onnxruntime` CAPI 로드 시 Microsoft Visual C++ 2015–2022 Redistributable (x64) 설치가 필요합니다(가중치 파일이 없는 기본 상태에서는 OpenCV 폴백으로 정상 동작).
+
+## [결정 로그]
+- **2026-12-08 (WU-0)**: Windows PowerShell 환경에서 MinGit(`~/tools/mingit/cmd/git.exe`), Python 3.12 venv(`backend/.venv`), `npm.cmd` 사용. `ultralytics`·`boxmot` 배제, Apache-2.0/MIT/BSD 스택 유지.
+- **2026-12-08 (WU-1)**: FCY `js_analysis.js`는 `x=폭(0..68), y=길이(0..105)`를 사용하므로 `roles.py`/`formation.py`에서 SPEC 좌표계(`x=길이(0..105), y=폭(0..68)`)로 정확히 매핑하고 `test_fcy_parity.py`로 검증.
+- **2026-12-08 (WU-4)**: Vitest `jsdom` 환경에서 `konva`의 Node 전용 `canvas` 바인딩 로드를 피하기 위해 `src/testSetup.ts`에 `react-konva` 목킹 적용(실제 프로덕션 빌드는 원본 `konva`/`react-konva` 사용).
+- **2026-12-08 (WU-5)**: `compute_metrics_from_chunks`의 프레임별 플레이어 조회를 NumPy 정렬+슬라이싱으로 벡터화하여 90분(54,000프레임) 스트리밍 메모리 RSS를 276.4 MB로 유지.

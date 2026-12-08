@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tactix.studio/schemas/project_state.schema.json",
+  "title": "ProjectState",
+  "description": "Lightweight, portable project file (SPEC 6.3). All manual work must live here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "source", "pitch", "periods", "calibration", "teams", "roster", "id_merges", "telestration_layers", "ui", "artifacts"],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^2\\.\\d+\\.\\d+$" },
+    "project_id": { "type": "string" },
+    "source": { "$ref": "#/$defs/Source" },
+    "pitch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["length_m", "width_m"],
+      "properties": {
+        "length_m": { "type": "number", "exclusiveMinimum": 0 },
+        "width_m": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "periods": { "type": "array", "items": { "$ref": "#/$defs/Period" } },
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keyframes"],
+      "properties": { "keyframes": { "type": "array", "items": { "$ref": "#/$defs/Keyframe" } } }
+    },
+    "teams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["home", "away"],
+      "properties": { "home": { "$ref": "#/$defs/TeamInfo" }, "away": { "$ref": "#/$defs/TeamInfo" } }
+    },
+    "roster": { "type": "array", "items": { "$ref": "#/$defs/RosterEntry" } },
+    "id_merges": { "type": "array", "items": { "$ref": "#/$defs/IdMerge" } },
+    "telestration_layers": { "type": "array", "items": { "$ref": "#/$defs/Layer" } },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["board_overlays", "playback_rate"],
+      "properties": {
+        "board_overlays": { "type": "array", "items": { "type": "string" } },
+        "playback_rate": { "type": "number", "minimum": 0.25, "maximum": 2.0 },
+        "label_mode": { "type": "string", "enum": ["number", "position", "name"] }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tracks_dir", "metrics"],
+      "properties": { "tracks_dir": { "type": "string" }, "metrics": { "type": "string" }, "job_id": { "type": ["string", "null"] } }
+    }
+  },
+  "$defs": {
+    "Fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_sec", "fps", "width", "height", "sha256"],
+      "properties": {
+        "duration_sec": { "type": "number", "minimum": 0 },
+        "fps": { "type": "number", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": ["string", "null"] }
+      }
+    },
+    "YoutubeSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["video_id", "start_sec", "end_sec"],
+      "properties": {
+        "video_id": { "type": "string" },
+        "start_sec": { "type": "number", "minimum": 0 },
+        "end_sec": { "type": "number", "minimum": 0 },
+        "format_id": { "type": ["string", "null"] }
+      }
+    },
+    "LocalSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename"],
+      "properties": { "filename": { "type": "string" }, "path_hint": { "type": ["string", "null"] } }
+    },
+    "Source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "youtube", "local", "fingerprint"],
+      "properties": {
+        "type": { "type": "string", "enum": ["youtube", "local", "dataset"] },
+        "youtube": { "anyOf": [{ "$ref": "#/$defs/YoutubeSource" }, { "type": "null" }] },
+        "local": { "anyOf": [{ "$ref": "#/$defs/LocalSource" }, { "type": "null" }] },
+        "dataset": { "type": ["string", "null"] },
+        "fingerprint": { "$ref": "#/$defs/Fingerprint" }
+      }
+    },
+    "Period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["period", "start_sec", "end_sec", "home_attack_direction"],
+      "properties": {
+        "period": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "start_sec": { "type": "number" },
+        "end_sec": { "type": "number" },
+        "home_attack_direction": { "type": "string", "enum": ["ltr", "rtl"] }
+      }
+    },
+    "Pt2": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "Keyframe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["t", "image_pts", "pitch_pts"],
+      "properties": {
+        "t": { "type": "number", "minimum": 0 },
+        "image_pts": { "type": "array", "items": { "$ref": "#/$defs/Pt2" }, "minItems": 4 },
+        "pitch_pts": { "type": "array", "items": { "$ref": "#/$defs/Pt2" }, "minItems": 4 }
+      }
+    },
+    "TeamInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "color"],
+      "properties": { "name": { "type": "string" }, "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" } }
+    },
+    "RosterEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["player_key", "track_ids", "team", "number", "number_source", "name", "position_override"],
+      "properties": {
+        "player_key": { "type": "string" },
+        "track_ids": { "type": "array", "items": { "type": "integer" } },
+        "team": { "type": "string", "enum": ["home", "away"] },
+        "number": { "type": ["integer", "null"], "minimum": 0, "maximum": 99 },
+        "number_source": { "type": "string", "enum": ["ocr", "user", "default", "dataset"] },
+        "name": { "type": "string" },
+        "position_override": { "type": ["string", "null"] }
+      }
+    },
+    "IdMerge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["into", "from", "t"],
+      "properties": {
+        "into": { "type": "integer" },
+        "from": { "type": "array", "items": { "type": "integer" }, "minItems": 1 },
+        "t": { "type": "number" }
+      }
+    },
+    "Layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "t_start", "t_end", "style"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["ring", "spotlight", "pitch_text", "distance_line", "block_line", "polygon", "arrow", "freeze"] },
+        "t_start": { "type": "number", "minimum": 0 },
+        "t_end": { "type": "number", "minimum": 0 },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "track_id": { "type": "integer" },
+            "track_ids": { "type": "array", "items": { "type": "integer" } }
+          }
+        },
+        "anchor": { "$ref": "#/$defs/PitchPoint" },
+        "points": { "type": "array", "items": { "$ref": "#/$defs/PitchPoint" } },
+        "text": { "type": "string" },
+        "style": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": { "type": "string" },
+            "width": { "type": "number" },
+            "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+            "radius_m": { "type": "number" },
+            "font_size": { "type": "number" },
+            "dashed": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "PitchPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+    }
+  }
+}

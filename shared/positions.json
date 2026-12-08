@@ -1,0 +1,30 @@
+{
+  "version": "1.0.0",
+  "positions": {
+    "GK":  { "ko": "골키퍼",               "en": "Goalkeeper",               "group": "GK" },
+    "LB":  { "ko": "왼쪽 풀백",             "en": "Left Back",                "group": "DEF" },
+    "RB":  { "ko": "오른쪽 풀백",           "en": "Right Back",               "group": "DEF" },
+    "LWB": { "ko": "왼쪽 윙백",             "en": "Left Wing-Back",           "group": "DEF" },
+    "RWB": { "ko": "오른쪽 윙백",           "en": "Right Wing-Back",          "group": "DEF" },
+    "LCB": { "ko": "왼쪽 센터백",           "en": "Left Centre-Back",         "group": "DEF" },
+    "CB":  { "ko": "중앙 센터백",           "en": "Centre-Back",              "group": "DEF" },
+    "RCB": { "ko": "오른쪽 센터백",         "en": "Right Centre-Back",        "group": "DEF" },
+    "LM":  { "ko": "왼쪽 미드필더",         "en": "Left Midfielder",          "group": "MID" },
+    "RM":  { "ko": "오른쪽 미드필더",       "en": "Right Midfielder",         "group": "MID" },
+    "LCM": { "ko": "왼쪽 중앙 미드필더",    "en": "Left Centre-Midfielder",   "group": "MID" },
+    "CM":  { "ko": "중앙 미드필더",         "en": "Centre-Midfielder",        "group": "MID" },
+    "RCM": { "ko": "오른쪽 중앙 미드필더",  "en": "Right Centre-Midfielder",  "group": "MID" },
+    "LDM": { "ko": "왼쪽 수비형 미드필더",  "en": "Left Defensive Midfielder","group": "MID" },
+    "DM":  { "ko": "중앙 수비형 미드필더",  "en": "Defensive Midfielder",     "group": "MID" },
+    "RDM": { "ko": "오른쪽 수비형 미드필더","en": "Right Defensive Midfielder","group": "MID" },
+    "LAM": { "ko": "왼쪽 공격형 미드필더",  "en": "Left Attacking Midfielder","group": "MID" },
+    "CAM": { "ko": "중앙 공격형 미드필더",  "en": "Central Attacking Midfielder","group": "MID" },
+    "RAM": { "ko": "오른쪽 공격형 미드필더","en": "Right Attacking Midfielder","group": "MID" },
+    "AM":  { "ko": "공격형 미드필더",       "en": "Attacking Midfielder",     "group": "MID" },
+    "LW":  { "ko": "왼쪽 윙어",             "en": "Left Winger",              "group": "FWD" },
+    "RW":  { "ko": "오른쪽 윙어",           "en": "Right Winger",             "group": "FWD" },
+    "LST": { "ko": "왼쪽 스트라이커",       "en": "Left Striker",             "group": "FWD" },
+    "ST":  { "ko": "중앙 스트라이커",       "en": "Striker",                  "group": "FWD" },
+    "RST": { "ko": "오른쪽 스트라이커",     "en": "Right Striker",            "group": "FWD" }
+  }
+}
