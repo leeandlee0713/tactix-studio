@@ -78,7 +78,8 @@ export interface BroadcastMeta {
 export interface BroadcastSource {
   kind: 'mock' | 'server';
   getMeta(): Promise<BroadcastMeta>;
-  getChunk(idx: number): Promise<BroadcastChunk>;
+  /** wait=false: resolve null instead of waiting for a chunk that is still being analysed */
+  getChunk(idx: number, wait?: boolean): Promise<BroadcastChunk | null>;
 }
 
 export const SHOT_LABEL_KO: Record<ShotType, string> = {

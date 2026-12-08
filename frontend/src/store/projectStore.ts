@@ -221,7 +221,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (opts?.videoUrl !== undefined) get().setLocalVideoUrl(opts.videoUrl);
     set({
       broadcast: { meta, source, chunks: {}, active: -1, loading: null, error: null },
-      jobId: source.kind === 'server' ? meta.job_id : null,
+      jobId: null, // broadcast jobs are followed by their own poller (App), not the clip-job watcher
       jobStatus: { stage: 'done', progress: 1, message: meta.title ?? '중계화면 분석' },
       analysisSummary: null,
       projectState,
@@ -246,12 +246,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     try {
       const need = [idx - 1, idx, idx + 1].filter((i) => i >= 0 && i < b0.meta.n_chunks);
       const got: Record<number, BroadcastChunk> = {};
-      for (const i of need) got[i] = get().broadcast?.chunks[i] ?? (await b0.source.getChunk(i));
+      // the chunk on screen is waited for; neighbours only when they are already there
+      for (const i of [idx, ...need.filter((i) => i !== idx)]) {
+        const c = get().broadcast?.chunks[i] ?? (await b0.source.getChunk(i, i === idx));
+        if (c) got[i] = c;
+      }
       const b = get().broadcast;
       if (!b || b.meta.job_id !== b0.meta.job_id || b.loading !== idx) return; // closed, replaced or superseded
       // keep the cache small: the active chunk and its neighbours
       const chunks: Record<number, BroadcastChunk> = {};
-      for (const i of need) chunks[i] = got[i];
+      for (const i of need) if (got[i]) chunks[i] = got[i];
       const cur = chunkToRows(chunks[idx]);
       const prev = chunks[idx - 1] ? chunkToRows(chunks[idx - 1]) : null;
       const next = chunks[idx + 1] ? chunkToRows(chunks[idx + 1]) : null;

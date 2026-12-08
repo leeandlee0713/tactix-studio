@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from app.broadcast.geometry import PITCH_L, PITCH_W, Pt, clamp_pitch, push_outside
+from app.config import SHARED_DIR
 
 _SLOTS_PATH = Path(__file__).resolve().parents[3] / "shared" / "formation_slots.json"
 
 
 def _load_slots() -> dict[str, list[tuple[str, float, float]]]:
-    for p in (_SLOTS_PATH, Path(__file__).resolve().parents[2] / "shared" / "formation_slots.json"):
+    for p in (SHARED_DIR / "formation_slots.json", _SLOTS_PATH):
         if p.exists():
             raw = json.loads(p.read_text(encoding="utf-8"))
             return {k: [(s[0], float(s[1]), float(s[2])) for s in v] for k, v in raw.items() if not k.startswith("_")}

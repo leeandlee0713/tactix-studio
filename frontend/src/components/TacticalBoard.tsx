@@ -9,6 +9,7 @@ import { flippedPeriods, useApplyPatch } from '../hooks/useApplyPatch';
 import { ArrowUpDown } from 'lucide-react';
 import { holdTime, observationCount, skipTarget, tacticalFrameAt } from '../engine/broadcastPlayback';
 import { SHOT_LABEL_KO } from '../engine/broadcastTypes';
+import { FORMATION_SLOTS } from '../engine/broadcastImpute';
 import { tokens } from '../theme/tokens';
 
 export type BoardOrientation = 'landscape' | 'portrait';
@@ -378,8 +379,10 @@ export const TacticalBoard: React.FC = () => {
 
   const labelFor = (side: Side, key: string, isGk: boolean, roleSlot = -1, jersey = -1) => {
     const meta = metaByKey.get(key);
-    const slotPos = slotPosByTeam[side]?.get(roleSlot);
-    const posAbbr: string = meta?.primary_position ?? slotPos ?? (isGk ? 'GK' : '');
+    // broadcast: the slot comes from the formation the imputer used, so every player has one position
+    const bForm = broadcast?.meta.teams[side]?.formation;
+    const slotPos = (bForm && roleSlot >= 0 ? FORMATION_SLOTS[bForm]?.[roleSlot]?.[0] : undefined) ?? slotPosByTeam[side]?.get(roleSlot);
+    const posAbbr: string = (broadcast ? slotPos ?? meta?.primary_position : meta?.primary_position ?? slotPos) ?? (isGk ? 'GK' : '');
     const num = meta?.jersey_num ?? (jersey > 0 ? jersey : null);
     let text = '';
     if (labelMode === 'number') text = num ? String(num) : posAbbr;

@@ -11,6 +11,8 @@ a = Analysis(
     datas=[
         ('../shared/positions.json', 'shared'),
         ('../shared/schemas', 'shared/schemas'),
+        ('../shared/formation_slots.json', 'shared'),
+        ('../shared/phase_config.json', 'shared'),
         ('../config/analytics.yaml', 'config'),
         ('app/render/styles.json', 'app/render'),
     ],
