@@ -19,6 +19,7 @@ from app.vision.ball import clean_and_interpolate_ball
 from app.vision.detectors.rtdetr import RTDETRDetector
 from app.vision.id_resolver import TrackSummary, propose_id_merges
 from app.vision.ocr.parseq import ParseqJerseyOCR, TrackJerseyVoter
+from app.vision.broadcast_camera import FrameObserver, apply_camera_model
 from app.vision.pitch_homography import HomographyPropagator, project_points
 from app.vision.team_classifier import TeamClassifier, extract_torso_lab
 from app.vision.trackers.bytetrack import ByteTrackAdapter
@@ -52,6 +53,10 @@ def process_video_sync(
     kfs = state.get("calibration", {}).get("keyframes", [])
     if kfs:
         homog.set_keyframes(kfs)
+
+    # Without user calibration, model the broadcast camera (pan/tilt/zoom) instead of mapping the
+    # whole frame onto the whole pitch; positions are recomputed from pixels after the pass.
+    observer = None if kfs else FrameObserver()
 
     team_clf = TeamClassifier()
     ocr = ParseqJerseyOCR()
@@ -120,6 +125,8 @@ def process_video_sync(
         dets = detector.detect(img)
         p_boxes = [(d.x1, d.y1, d.x2, d.y2) for d in dets if d.cls != "ball"]
         H, hq, _ = homog.step(t, img, p_boxes, scene_cut=is_cut)
+        if observer is not None:
+            observer.observe(t, img, p_boxes)
 
         tracked = tracker.update(dets)
 
@@ -210,6 +217,12 @@ def process_video_sync(
     if timestamps:
         _flush_chunk(chunk_idx)
 
+    camera_summary: dict[str, Any] | None = None
+    if observer is not None:
+        camera_summary = apply_camera_model(observer.observations, info["width"], info["height"], chunks_data)
+        if camera_summary is not None:
+            state.setdefault("calibration", {})["auto_camera"] = camera_summary
+
     # Late K-means fit if <24 samples were seen before 30s
     if not fitted:
         fitted = team_clf.fit()
@@ -270,15 +283,22 @@ def process_video_sync(
 
         write_all_chunks(project_dir_path, enriched, full_frames)
 
-    # Persist auto-detected pitch keyframe when user hasn't supplied manual keyframes yet
-    if not state.get("calibration", {}).get("keyframes") and homog.auto_keyframes:
+    # Persist auto-detected pitch keyframe when user hasn't supplied manual keyframes yet. Skipped when the
+    # broadcast camera model placed the players: the turf trapezoid shows only the part of the pitch the
+    # camera sees, so storing it as a keyframe would pin a panning camera to one view again.
+    if camera_summary is None and not state.get("calibration", {}).get("keyframes") and homog.auto_keyframes:
         state.setdefault("calibration", {})["keyframes"] = [homog.auto_keyframes[0]]
 
     save_project_state(state)
     save_metrics(state["project_id"], metrics)
     return {
         "metrics": metrics,
-        "needs_calibration_at": homog.flagged_timestamps,
+        "needs_calibration_at": (
+            homog.flagged_timestamps
+            if camera_summary is None or camera_summary["touchline_ratio"] < 0.5
+            else []
+        ),
+        "camera": camera_summary,
     }
 
 
@@ -316,7 +336,7 @@ async def run_video_pipeline(
             stage="needs_calibration",
             progress=0.9,
             needs_calibration_at=res["needs_calibration_at"],
-            message="피치 자동 인식 품질이 낮습니다. 아래 '호모그래피 보정' 탭에서 [현재 시각에 보정 적용]을 눌러 보정해 주세요.",
+            message="경기장 자동 인식이 불안정합니다. '위치 맞추기' 탭에서 영상 속 경기장 지점을 4곳 이상 찍어 맞춰 주세요.",
         )
     else:
-        await mgr.emit(job, stage="done", progress=1.0, message="분석 완료 (피치 자동 보정 적용됨)")
+        await mgr.emit(job, stage="done", progress=1.0, message="분석 완료")

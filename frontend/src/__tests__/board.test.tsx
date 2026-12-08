@@ -2,10 +2,27 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { PositionBadge } from '../components/PositionBadge';
-import { BOARD_H, BOARD_W, PITCH_BOX, interpolateFrameTracks, pitchToBoard } from '../components/TacticalBoard';
+import { BOARD_H, BOARD_W, PITCH_BOX, PITCH_BOX_LANDSCAPE, interpolateFrameTracks, pitchToBoard } from '../components/TacticalBoard';
 import { useProjectStore } from '../store/projectStore';
 
 describe('TactiX Frontend Unit Tests', () => {
+  it('maps pitch metres to the landscape board like the TV picture (far touchline on top)', () => {
+    const b = PITCH_BOX_LANDSCAPE;
+    const leftGoal = pitchToBoard(0, 34, false, 'landscape');
+    expect(leftGoal.x).toBeCloseTo(b.x, 1);
+    expect(leftGoal.y).toBeCloseTo(b.y + b.h / 2, 1);
+    const farRightCorner = pitchToBoard(105, 0, false, 'landscape');
+    expect(farRightCorner.x).toBeCloseTo(b.x + b.w, 1);
+    expect(farRightCorner.y).toBeCloseTo(b.y, 1);
+    // 105 x 68 keeps its aspect ratio
+    expect(b.w / b.h).toBeCloseTo(105 / 68, 2);
+    // flipped direction mirrors both axes
+    const flipped = pitchToBoard(0, 0, true, 'landscape');
+    expect(flipped.x).toBeCloseTo(b.x + b.w, 1);
+    expect(flipped.y).toBeCloseTo(b.y + b.h, 1);
+  });
+
+
   it('rotates 105x68 data coordinates to vertical portrait board (attack up)', () => {
     // Own goal center (x=0, y=34) -> bottom center of pitch
     const ownGoal = pitchToBoard(0, 34);

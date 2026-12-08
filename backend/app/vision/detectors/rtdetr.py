@@ -88,19 +88,36 @@ class RTDETRDetector(BaseDetector):
         if not np.any(pitch_mask):
             pitch_mask[:] = 255
 
-        # Exclude bright thin pitch lines from player foreground
+        # Exclude pitch markings from the foreground, but only thin white strokes with turf on both
+        # sides of them. Removing every white pixel cuts players in white shirts or shorts in half.
         white_lines = cv2.inRange(hsv, np.array([0, 0, 185]), np.array([180, 55, 255]))
+        g = green > 0
+        R = 2
+        gp = np.pad(g, R)
+        hh, ww = g.shape
+        up = np.zeros_like(g)
+        dn = np.zeros_like(g)
+        lf = np.zeros_like(g)
+        rt = np.zeros_like(g)
+        for d in range(1, R + 1):
+            up |= gp[R - d : R - d + hh, R : R + ww]
+            dn |= gp[R + d : R + d + hh, R : R + ww]
+            lf |= gp[R : R + hh, R - d : R - d + ww]
+            rt |= gp[R : R + hh, R + d : R + d + ww]
+        line_like = ((white_lines > 0) & ((up & dn) | (lf & rt))).astype(np.uint8) * 255
         fg = cv2.bitwise_and(cv2.bitwise_not(green), pitch_mask)
-        fg = cv2.bitwise_and(fg, cv2.bitwise_not(white_lines))
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
-        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel)
+        fg = cv2.bitwise_and(fg, cv2.bitwise_not(line_like))
+        # Join head, shirt, shorts and legs of one player (they can be split by thin turf gaps)
+        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
         contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        boxes = [list(cv2.boundingRect(c)) for c in contours]
+        boxes = [b for b in boxes if b[2] * b[3] >= 6]
+        boxes = _merge_stacked(boxes)
 
         h_img, w_img = work.shape[:2]
         inv_s = 1.0 / scale
         dets: list[Detection] = []
-        for cnt in contours:
-            x, y, bw, bh = cv2.boundingRect(cnt)
+        for x, y, bw, bh in boxes:
             area = bw * bh
             if area < 16 or area > (w_img * h_img * 0.05):
                 continue
@@ -135,3 +152,27 @@ class RTDETRDetector(BaseDetector):
                     )
                 )
         return dets
+
+
+def _merge_stacked(boxes: list[list[int]]) -> list[list[int]]:
+    """Merge fragments stacked on top of each other (x-overlap, small vertical gap) into one box."""
+    changed = True
+    while changed:
+        changed = False
+        out: list[list[int]] = []
+        for b in sorted(boxes, key=lambda r: r[1]):
+            for o in out:
+                ox = min(o[0] + o[2], b[0] + b[2]) - max(o[0], b[0])
+                gap = b[1] - (o[1] + o[3])
+                hmax = max(o[3], b[3])
+                if ox >= 0.5 * min(o[2], b[2]) and gap <= max(2, 0.35 * hmax) and max(o[2], b[2]) < 1.6 * min(o[2], b[2]) + 6:
+                    x1, y1 = min(o[0], b[0]), min(o[1], b[1])
+                    x2, y2 = max(o[0] + o[2], b[0] + b[2]), max(o[1] + o[3], b[1] + b[3])
+                    if (y2 - y1) <= 4.5 * (x2 - x1):
+                        o[:] = [x1, y1, x2 - x1, y2 - y1]
+                        changed = True
+                        break
+            else:
+                out.append(list(b))
+        boxes = out
+    return boxes

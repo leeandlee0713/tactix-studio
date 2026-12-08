@@ -61,7 +61,19 @@ interface ProjectStore {
   labelMode: LabelMode;
   overlays: Record<BoardOverlay, boolean>;
   selectedTeam: 'home' | 'away';
+  boardOrientation: 'landscape' | 'portrait';
+  /** How trustworthy the last browser video analysis is (null for demos and server jobs). */
+  analysisSummary: { usableRatio: number; touchlineRatio: number; rig: { camX: number; dist: number; height: number } } | null;
 
+  /** Points placed on the video for calibration: picture pixel + known pitch spot. */
+  calibPoints: Array<{ id: string; name: string; img: [number, number]; pitch: [number, number] }>;
+  calibPicking: { id: string; name: string; x: number; y: number } | null;
+  setCalibPicking: (landmark: { id: string; name: string; x: number; y: number } | null) => void;
+  addCalibPoint: (p: { id: string; name: string; img: [number, number]; pitch: [number, number] }) => void;
+  removeCalibPoint: (id: string) => void;
+  clearCalibPoints: () => void;
+  setBoardOrientation: (o: 'landscape' | 'portrait') => void;
+  setAnalysisSummary: (s: ProjectStore['analysisSummary']) => void;
   setBackendUrl: (url: string) => void;
   setLocalVideoUrl: (url: string | null) => void;
   setJobLoaded: (jobId: string | null, metrics: any, projectState: any, tracks: TrackRow[], framesMeta?: FrameMetaRow[]) => void;
@@ -113,6 +125,30 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     visibility: true,
   },
   selectedTeam: 'home',
+  boardOrientation: (() => {
+    try {
+      return (localStorage.getItem('tactix_board_orientation') as 'landscape' | 'portrait') || 'landscape';
+    } catch {
+      return 'landscape';
+    }
+  })(),
+  analysisSummary: null,
+  calibPoints: [],
+  calibPicking: null,
+  setCalibPicking: (calibPicking) => set({ calibPicking }),
+  addCalibPoint: (p) => set((s) => ({ calibPoints: [...s.calibPoints.filter((q) => q.id !== p.id), p], calibPicking: null })),
+  removeCalibPoint: (id) => set((s) => ({ calibPoints: s.calibPoints.filter((q) => q.id !== id) })),
+  clearCalibPoints: () => set({ calibPoints: [], calibPicking: null }),
+
+  setBoardOrientation: (boardOrientation) => {
+    try {
+      localStorage.setItem('tactix_board_orientation', boardOrientation);
+    } catch {
+      // ignore
+    }
+    set({ boardOrientation });
+  },
+  setAnalysisSummary: (analysisSummary) => set({ analysisSummary }),
 
   setBackendUrl: (url) => {
     saveBackendUrl(url);
@@ -193,7 +229,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     persistLocalState(projectState);
     set({
       jobId: null,
-      jobStatus: { stage: 'done', progress: 1.0, message: `브라우저 단독 데모 (${formation})` },
+      jobStatus: { stage: 'done', progress: 1.0, message: `예시 경기 (${formation})` },
+      analysisSummary: null,
       projectState,
       metrics,
       tracks: enrichedTracks,

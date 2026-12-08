@@ -1,7 +1,15 @@
+import { ChevronLeft, ChevronRight, Pause, Play, Repeat, Snowflake } from 'lucide-react';
 import React, { useEffect } from 'react';
 import { useProjectStore } from '../store/projectStore';
 
 const RATES = [0.25, 0.5, 1.0, 1.5, 2.0];
+
+function clock(sec: number): string {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  return `${m}:${r.toFixed(1).padStart(4, '0')}`;
+}
 
 export const TimelineEditor: React.FC = () => {
   const {
@@ -20,7 +28,7 @@ export const TimelineEditor: React.FC = () => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes((e.target as HTMLElement)?.tagName)) return;
       if (e.key === 'ArrowRight') {
         setPlaying(false);
         setCurrentTime(currentTime + 0.1);
@@ -37,40 +45,45 @@ export const TimelineEditor: React.FC = () => {
   }, [currentTime, playing, setCurrentTime, setPlaying]);
 
   return (
-    <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-3 flex flex-wrap items-center gap-3 text-xs">
-      <button
-        type="button"
-        onClick={() => setPlaying(!playing)}
-        className="px-3 py-1.5 rounded-lg bg-[#22e1ff] text-[#062230] font-bold"
-      >
-        {playing ? '일시정지' : '재생'}
-      </button>
+    <section className="panel flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3" aria-label="재생">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setPlaying(!playing)}
+          className="btn-primary h-9 w-9 px-0"
+          aria-label={playing ? '일시정지' : '재생'}
+          title="재생 / 일시정지 (스페이스)"
+        >
+          {playing ? <Pause size={16} strokeWidth={1.5} /> : <Play size={16} strokeWidth={1.5} />}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPlaying(false);
+            setCurrentTime(currentTime - 0.1);
+          }}
+          className="icon-btn"
+          aria-label="0.1초 뒤로"
+          title="0.1초 뒤로 (←)"
+        >
+          <ChevronLeft size={16} strokeWidth={1.5} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPlaying(false);
+            setCurrentTime(currentTime + 0.1);
+          }}
+          className="icon-btn"
+          aria-label="0.1초 앞으로"
+          title="0.1초 앞으로 (→)"
+        >
+          <ChevronRight size={16} strokeWidth={1.5} />
+        </button>
+      </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setPlaying(false);
-          setCurrentTime(currentTime - 0.1);
-        }}
-        className="px-2 py-1 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#c5cee0]"
-        title="이전 프레임 (←)"
-      >
-        ◀ 0.1s
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          setPlaying(false);
-          setCurrentTime(currentTime + 0.1);
-        }}
-        className="px-2 py-1 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#c5cee0]"
-        title="다음 프레임 (→)"
-      >
-        0.1s ▶
-      </button>
-
-      <div className="flex-1 min-w-[180px] flex items-center gap-2">
-        <span className="font-mono text-[#62d6a8]">{currentTime.toFixed(1)}s</span>
+      <div className="flex min-w-[220px] flex-1 items-center gap-3">
+        <span className="w-14 text-right font-mono text-[12px] tabular-nums text-ink">{clock(currentTime)}</span>
         <input
           type="range"
           min={0}
@@ -78,52 +91,45 @@ export const TimelineEditor: React.FC = () => {
           step={0.1}
           value={currentTime}
           onChange={(e) => setCurrentTime(Number(e.target.value))}
-          className="w-full accent-[#22e1ff]"
+          className="h-1 w-full cursor-pointer accent-[#ededed]"
+          aria-label="재생 위치"
         />
-        <span className="font-mono text-[#8f9bb3]">{duration.toFixed(1)}s</span>
+        <span className="w-14 font-mono text-[12px] tabular-nums text-muted">{clock(duration)}</span>
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="seg" role="group" aria-label="재생 속도">
         {RATES.map((r) => (
-          <button
-            key={r}
-            type="button"
-            onClick={() => setPlaybackRate(r)}
-            className={`px-2 py-1 rounded text-[11px] border ${
-              playbackRate === r ? 'border-[#22e1ff] text-[#22e1ff]' : 'border-[#1b2740] text-[#8f9bb3]'
-            }`}
-          >
-            {r}x
+          <button key={r} type="button" aria-pressed={playbackRate === r} onClick={() => setPlaybackRate(r)} className="seg-btn tabular-nums">
+            {r}×
           </button>
         ))}
       </div>
 
-      <button
-        type="button"
-        onClick={() =>
-          setLoopRange(
-            loopRange ? null : [Math.max(0, currentTime - 3), Math.min(duration, currentTime + 3)],
-          )
-        }
-        className={`px-2.5 py-1 rounded-lg border ${
-          loopRange ? 'border-[#62d6a8] text-[#62d6a8] bg-[#62d6a8]/10' : 'border-[#1b2740] text-[#8f9bb3]'
-        }`}
-      >
-        {loopRange ? `구간반복 ${loopRange[0].toFixed(1)}-${loopRange[1].toFixed(1)}s` : '구간 반복'}
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          setFreezeFrame(!freezeFrame);
-          if (!freezeFrame) setPlaying(false);
-        }}
-        className={`px-2.5 py-1 rounded-lg border ${
-          freezeFrame ? 'border-[#ff5d8f] text-[#ff5d8f] bg-[#ff5d8f]/10' : 'border-[#1b2740] text-[#8f9bb3]'
-        }`}
-      >
-        프리즈 프레임
-      </button>
-    </div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-pressed={!!loopRange}
+          onClick={() => setLoopRange(loopRange ? null : [Math.max(0, currentTime - 3), Math.min(duration, currentTime + 3)])}
+          className="chip gap-1.5"
+          title="지금 위치 앞뒤 3초를 반복 재생"
+        >
+          <Repeat size={16} strokeWidth={1.5} />
+          {loopRange ? `${loopRange[0].toFixed(1)}–${loopRange[1].toFixed(1)}초 반복` : '구간 반복'}
+        </button>
+        <button
+          type="button"
+          aria-pressed={freezeFrame}
+          onClick={() => {
+            setFreezeFrame(!freezeFrame);
+            if (!freezeFrame) setPlaying(false);
+          }}
+          className="chip gap-1.5"
+          title="영상은 멈추고 전술판만 보기"
+        >
+          <Snowflake size={16} strokeWidth={1.5} />
+          화면 멈춤
+        </button>
+      </div>
+    </section>
   );
 };

@@ -1,23 +1,37 @@
-// Exact FCY design tokens (SPEC 3.9, matched with backend/app/render/styles.json)
+/**
+ * Design tokens. Chrome is a quiet graphite ramp; colour lives in the content
+ * (team colours on the board and video, the grass of the pitch).
+ * Team colours come from the FCY reference (SPEC 3.9), without glows.
+ */
 export const tokens = {
-  bg: '#04060d',
-  panel: '#0a101c',
-  panel2: '#0e1626',
-  line: '#1b2740',
-  mint: '#62d6a8',   // 피치 라인, 보조 강조
-  cyan: '#22e1ff',   // 홈팀, 주요 버튼·활성 상태
-  pink: '#ff5d8f',   // 원정팀, 경고
-  text: '#f3f6fb',
-  dim: '#8f9bb3',
-  bodyDim: '#c5cee0',
+  // graphite ramp
+  sunk: '#0f0f10',
+  bg: '#141415',
+  card: '#19191b',
+  raised: '#232325',
+  ink: '#ededed',
+  ink2: '#a1a1a6',
+  muted: '#85858b',
+  hairline: 'rgba(237,237,237,0.08)',
+  // accent: chalk-line mint, used for the selection and key figures only
+  accent: '#62d6a8',
+  // teams
+  home: '#22e1ff',
+  away: '#ff5d8f',
+  // legacy names still used by exporters
+  cyan: '#22e1ff',
+  pink: '#ff5d8f',
+  mint: '#62d6a8',
+  text: '#ededed',
+  dim: '#85858b',
   board: {
-    bg0: '#070b16',
-    bg1: '#03050c',
-    pitch: '#0b1320',
-    stripe: '#0e1826',
-    homeText: '#062230',
+    surround: '#0d1a12',
+    grass: '#17402a',
+    stripe: '#1a4630',
+    pitch: '#17402a',
+    markerText: '#0b1510',
     ball: '#ffffff',
   },
-  font: '"Space Grotesk", "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif',
-  radius: { card: 16, inner: 12, button: 10, chip: 999 },
+  font: '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif',
+  radius: { panel: 16, control: 8, chip: 6 },
 } as const;

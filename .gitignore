@@ -17,3 +17,4 @@ plugins_dev/*.pt
 plugins_dev/*.onnx
 .DS_Store
 Thumbs.db
+*.egg-info/

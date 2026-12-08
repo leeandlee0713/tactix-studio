@@ -1,107 +1,173 @@
 import React from 'react';
 import { useProjectStore } from '../store/projectStore';
+import { tokens } from '../theme/tokens';
 import { PositionBadge } from './PositionBadge';
 
+const fmtM = (v: number | null | undefined) => (v == null ? '–' : `${v.toFixed(1)}m`);
+const fmtS = (v: number | null | undefined) => (v == null ? '–' : `${v.toFixed(1)}초`);
+
+/** "home#101" -> "추적 101" ; keeps real names as they are */
+export function friendlyPlayerKey(key?: string | null): string {
+  if (!key) return '';
+  const m = /^(home|away)#(\d+)$/.exec(key);
+  return m ? `추적 ${m[2]}` : key;
+}
+
 export const MetricsPanel: React.FC = () => {
-  const { metrics, selectedTeam } = useProjectStore();
+  const { metrics, selectedTeam, analysisSummary } = useProjectStore();
 
   if (!metrics) {
     return (
-      <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 text-xs text-[#8f9bb3]">
-        영상을 업로드하거나 데모를 불러오면 전술 지표가 표시됩니다.
-      </div>
+      <section className="panel px-4 py-6 text-[13px] text-ink-2">영상을 올리거나 예시 경기를 불러오면 지표가 나와요</section>
     );
   }
 
   const team = metrics.teams?.[selectedTeam];
+  const teamName = selectedTeam === 'home' ? '홈' : '원정';
   const poss = metrics.possession;
-  const totalPoss = Math.max(
-    0.01,
-    (poss.home_sec ?? 0) + (poss.away_sec ?? 0) + (poss.contested_sec ?? 0) + (poss.loose_sec ?? 0) + (poss.dead_sec ?? 0),
-  );
+  const parts = [
+    { key: 'home', label: '홈', sec: poss.home_sec ?? 0, color: tokens.home },
+    { key: 'contested', label: '경합', sec: poss.contested_sec ?? 0, color: '#6b6b70' },
+    { key: 'loose', label: '루즈볼', sec: poss.loose_sec ?? 0, color: '#3a3a3e' },
+    { key: 'away', label: '원정', sec: poss.away_sec ?? 0, color: tokens.away },
+  ];
+  const totalPoss = Math.max(0.01, parts.reduce((a, p) => a + p.sec, 0) + (poss.dead_sec ?? 0));
   const spIn = team?.spacing?.in_possession ?? {};
   const spOut = team?.spacing?.out_of_possession ?? {};
-  const bztIn = team?.ball_zone_time?.in_possession;
+  const thirds = team?.ball_zone_time?.in_possession?.thirds;
+  const formIn = team?.formation?.in_possession?.string ?? team?.formation?.overall?.string ?? '–';
+  const formOut = team?.formation?.out_of_possession?.string ?? team?.formation?.overall?.string ?? '–';
+
+  const stats = [
+    { label: '공격할 때 포메이션', value: formIn },
+    { label: '수비할 때 포메이션', value: formOut },
+    {
+      label: '공격할 때 팀 폭 × 길이',
+      value: spIn.team_width_m != null ? `${spIn.team_width_m.toFixed(0)} × ${spIn.team_length_m?.toFixed(0) ?? '–'}m` : '–',
+    },
+    { label: '수비 라인 높이 (수비할 때)', value: fmtM(spOut.defensive_line_height_m) },
+  ];
+
+  const spacingRows: Array<{ label: string; hint: string; inV: string; outV: string }> = [
+    { label: '팀 폭', hint: '가장 왼쪽 선수와 오른쪽 선수 사이', inV: fmtM(spIn.team_width_m), outV: fmtM(spOut.team_width_m) },
+    { label: '팀 길이', hint: '가장 뒤 선수와 앞 선수 사이', inV: fmtM(spIn.team_length_m), outV: fmtM(spOut.team_length_m) },
+    { label: '수비 라인 높이', hint: '자기 골라인에서 수비 라인까지', inV: fmtM(spIn.defensive_line_height_m), outV: fmtM(spOut.defensive_line_height_m) },
+    { label: '수비–미드필드 간격', hint: '1선과 2선 사이 거리', inV: fmtM(spIn.line_1_to_2_gap_m), outV: fmtM(spOut.line_1_to_2_gap_m) },
+    { label: '미드필드–공격 간격', hint: '2선과 3선 사이 거리', inV: fmtM(spIn.line_2_to_3_gap_m), outV: fmtM(spOut.line_2_to_3_gap_m) },
+    { label: '선수 사이 가로 간격', hint: '옆 선수까지 평균 거리', inV: fmtM(spIn.horizontal_spacing_m), outV: fmtM(spOut.horizontal_spacing_m) },
+    { label: '선수 사이 세로 간격', hint: '앞뒤 선수까지 평균 거리', inV: fmtM(spIn.vertical_spacing_m), outV: fmtM(spOut.vertical_spacing_m) },
+  ];
+
+  const validPct = Math.round((metrics.quality?.valid_frame_ratio ?? 0) * 100);
+  const visible = team?.coverage?.mean_visible_field_players;
 
   return (
-    <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[#f3f6fb]">전술 지표 ({selectedTeam.toUpperCase()})</h3>
-        <span className="text-[11px] text-[#8f9bb3]">
-          유효 프레임 {(metrics.quality.valid_frame_ratio * 100).toFixed(0)}% · 평균 가시 선수 {team?.coverage?.mean_visible_field_players?.toFixed(1)}명
+    <section className="panel flex flex-col gap-6 p-4">
+      <header className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="panel-title">
+          {teamName} 지표 <span className="ml-1 text-[13px] font-normal text-ink-2">전술판에서 팀을 바꿀 수 있어요</span>
+        </h2>
+        <span className="text-[12px] text-muted tabular-nums">
+          분석된 장면 {validPct}% · 화면에 보인 선수 평균 {visible != null ? visible.toFixed(1) : '–'}명
+          {analysisSummary ? ` · 경기장 선 기준 맞춤 ${Math.round(analysisSummary.touchlineRatio * 100)}%` : ''}
         </span>
+      </header>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {stats.map((s) => (
+          <div key={s.label} className="flex flex-col gap-3 rounded-xl border border-line bg-sunk p-4">
+            <span className="label">{s.label}</span>
+            <span className="stat">{s.value}</span>
+          </div>
+        ))}
       </div>
 
-      {/* Possession bar */}
-      <div>
-        <div className="flex justify-between text-xs mb-1">
-          <span className="text-[#22e1ff]">HOME {poss.home_sec.toFixed(1)}s</span>
-          <span className="text-[#8f9bb3]">경합 {poss.contested_sec.toFixed(1)}s · 루즈 {poss.loose_sec.toFixed(1)}s</span>
-          <span className="text-[#ff5d8f]">AWAY {poss.away_sec.toFixed(1)}s</span>
+      <div className="flex flex-col gap-3">
+        <div className="flex items-baseline justify-between">
+          <h3 className="text-[13px] font-medium text-ink">공 소유 시간</h3>
+          <span className="text-[12px] text-muted tabular-nums">전체 {fmtS(totalPoss)}</span>
         </div>
-        <div className="h-2 rounded-full overflow-hidden bg-[#0e1626] flex">
-          <div style={{ width: `${(poss.home_sec / totalPoss) * 100}%` }} className="bg-[#22e1ff]" />
-          <div style={{ width: `${(poss.contested_sec / totalPoss) * 100}%` }} className="bg-[#62d6a8]" />
-          <div style={{ width: `${(poss.loose_sec / totalPoss) * 100}%` }} className="bg-[#8f9bb3]/40" />
-          <div style={{ width: `${(poss.away_sec / totalPoss) * 100}%` }} className="bg-[#ff5d8f]" />
+        <div className="flex h-3 overflow-hidden rounded-full bg-sunk" role="img" aria-label="공 소유 시간 비율">
+          {parts.map((p) => (
+            <div key={p.key} style={{ width: `${(p.sec / totalPoss) * 100}%`, background: p.color }} />
+          ))}
+        </div>
+        <ul className="flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-ink-2 tabular-nums">
+          {parts.map((p) => (
+            <li key={p.key} className="flex items-center gap-2">
+              <span className="team-dot" style={{ background: p.color }} />
+              {p.label} {fmtS(p.sec)} <span className="text-muted">{Math.round((p.sec / totalPoss) * 100)}%</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+        <div className="flex flex-col gap-2 lg:col-span-3">
+          <h3 className="text-[13px] font-medium text-ink">선수 간격</h3>
+          <table className="w-full text-[13px] tabular-nums">
+            <thead>
+              <tr className="text-left text-[12px] text-muted">
+                <th className="py-2 font-normal" />
+                <th className="py-2 text-right font-normal">공격할 때</th>
+                <th className="py-2 text-right font-normal">수비할 때</th>
+              </tr>
+            </thead>
+            <tbody>
+              {spacingRows.map((r) => (
+                <tr key={r.label} className="border-t border-line">
+                  <td className="py-2 text-ink-2" title={r.hint}>
+                    {r.label}
+                  </td>
+                  <td className="py-2 text-right text-ink">{r.inV}</td>
+                  <td className="py-2 text-right text-ink">{r.outV}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex flex-col gap-3 lg:col-span-2">
+          <h3 className="text-[13px] font-medium text-ink">공격할 때 공이 있던 곳</h3>
+          {thirds ? (
+            <ul className="flex flex-col gap-3">
+              {[
+                { k: 'attacking', label: '상대 진영 (공격 3분의 1)' },
+                { k: 'middle', label: '가운데 (중앙 3분의 1)' },
+                { k: 'defensive', label: '우리 진영 (수비 3분의 1)' },
+              ].map(({ k, label }) => {
+                const pct = Number(thirds?.[k]?.pct ?? 0);
+                return (
+                  <li key={k} className="flex flex-col gap-1">
+                    <div className="flex justify-between text-[12px]">
+                      <span className="text-ink-2">{label}</span>
+                      <span className="tabular-nums text-ink">{pct.toFixed(0)}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-sunk">
+                      <div className="h-1.5 rounded-full" style={{ width: `${pct}%`, background: k === 'attacking' ? tokens.accent : '#5a5a60' }} />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-[12px] text-muted">공을 찾은 장면이 적어 계산하지 못했어요</p>
+          )}
         </div>
       </div>
 
-      {/* Formation & Spacing */}
-      <div className="grid grid-cols-2 gap-3 text-xs">
-        <div className="bg-[#0e1626] border border-[#1b2740] rounded-xl p-3">
-          <div className="text-[#8f9bb3] mb-1">공격 시 (In Possession)</div>
-          <div className="text-lg font-bold text-[#22e1ff]">{team?.formation?.in_possession?.string ?? team?.formation?.overall?.string ?? 'N/A'}</div>
-          <div className="mt-2 space-y-0.5 text-[#c5cee0]">
-            <div>폭/길이: {spIn.team_width_m != null ? `${spIn.team_width_m.toFixed(1)}m × ${spIn.team_length_m?.toFixed(1)}m` : spIn.reason ?? '표본 부족'}</div>
-            <div>수비 라인: {spIn.defensive_line_height_m != null ? `${spIn.defensive_line_height_m.toFixed(1)}m` : '-'}</div>
-            <div>1-2 / 2-3선: {spIn.line_1_to_2_gap_m != null ? `${spIn.line_1_to_2_gap_m.toFixed(1)}m / ${spIn.line_2_to_3_gap_m?.toFixed(1) ?? '-'}m` : '-'}</div>
-          </div>
-        </div>
-        <div className="bg-[#0e1626] border border-[#1b2740] rounded-xl p-3">
-          <div className="text-[#8f9bb3] mb-1">수비 시 (Out of Possession)</div>
-          <div className="text-lg font-bold text-[#ff5d8f]">{team?.formation?.out_of_possession?.string ?? team?.formation?.overall?.string ?? 'N/A'}</div>
-          <div className="mt-2 space-y-0.5 text-[#c5cee0]">
-            <div>폭/길이: {spOut.team_width_m != null ? `${spOut.team_width_m.toFixed(1)}m × ${spOut.team_length_m?.toFixed(1)}m` : spOut.reason ?? '표본 부족'}</div>
-            <div>수비 라인: {spOut.defensive_line_height_m != null ? `${spOut.defensive_line_height_m.toFixed(1)}m` : '-'}</div>
-            <div>가로/세로 간격: {spOut.horizontal_spacing_m != null ? `${spOut.horizontal_spacing_m.toFixed(1)}m / ${spOut.vertical_spacing_m?.toFixed(1) ?? '-'}m` : '-'}</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Ball Zone Thirds */}
-      {bztIn && (
-        <div className="bg-[#0e1626] border border-[#1b2740] rounded-xl p-3 text-xs">
-          <div className="text-[#8f9bb3] mb-1.5">공격 시 공 체류 (3서드)</div>
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div>
-              <div className="text-[#8f9bb3]">수비 지역</div>
-              <div className="font-bold text-[#f3f6fb]">{bztIn.thirds?.defensive?.pct?.toFixed(1) ?? 0}%</div>
-            </div>
-            <div>
-              <div className="text-[#8f9bb3]">미드필드</div>
-              <div className="font-bold text-[#62d6a8]">{bztIn.thirds?.middle?.pct?.toFixed(1) ?? 0}%</div>
-            </div>
-            <div>
-              <div className="text-[#8f9bb3]">공격 지역</div>
-              <div className="font-bold text-[#22e1ff]">{bztIn.thirds?.attacking?.pct?.toFixed(1) ?? 0}%</div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Role slots with clickable PositionBadge (English abbr -> click for Korean) */}
-      <div>
-        <div className="text-xs text-[#8f9bb3] mb-1.5">역할 슬롯별 평균 포지션 (약어 클릭 시 한국어 표시)</div>
+      <div className="flex flex-col gap-2">
+        <h3 className="text-[13px] font-medium text-ink">자리별 평균 위치로 본 포지션</h3>
+        <p className="text-[12px] text-muted">약어를 누르면 한국어 이름과 비율이 나와요</p>
         <div className="flex flex-wrap gap-1.5">
           {(team?.roles ?? []).map((r: any) => (
-            <div key={r.slot} className="inline-flex items-center gap-1.5 bg-[#0e1626] border border-[#1b2740] rounded-lg px-2 py-1 text-xs">
+            <div key={r.slot} className="inline-flex h-8 items-center gap-2 rounded-lg border border-line pl-1 pr-3 text-[12px]">
               <PositionBadge position={r.position} />
-              <span className="text-[#8f9bb3]">{r.occupants?.[0]?.player_key ?? `slot#${r.slot}`}</span>
+              <span className="text-ink-2">{r.occupants?.[0]?.name || friendlyPlayerKey(r.occupants?.[0]?.player_key) || "–"}</span>
             </div>
           ))}
         </div>
       </div>
-    </div>
+    </section>
   );
 };
