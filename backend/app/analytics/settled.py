@@ -30,6 +30,9 @@ from app.analytics.vertical import to_vertical
 def _track_velocities(df: pd.DataFrame, dt_sec: float) -> pd.DataFrame:
     """vx, vy per row from positions about dt_sec apart within each track."""
     out = []
+    ts = np.sort(df["t"].unique())
+    if len(ts) > 1:
+        dt_sec = max(dt_sec, 2.02 * float(np.median(np.diff(ts))))
     for _, g in df.sort_values("t").groupby("key", sort=False):
         t = g["t"].to_numpy()
         x = g["x"].to_numpy()

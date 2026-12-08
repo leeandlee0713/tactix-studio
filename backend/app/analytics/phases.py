@@ -8,7 +8,8 @@ Ownership, per frame
                   * nearest player within 2.2 m                      -> that team ("home" / "away")
                   * both teams beyond 2.5 m and ball slower than 3 m/s -> "loose"
                   * otherwise the ball is travelling (pass, shot, clearance) -> "flight"
-                  * ball missing, outside the lines, off a wide shot, or still >= 3 s -> "dead"
+                  * ball hidden < 3 s during play                     -> "unknown" (owner carries on)
+                  * ball outside the lines, off a wide shot, missing or still >= 3 s -> "dead"
     touch         ball speed changes by >= 4 m/s or direction by >= 35 deg with a player within 2.5 m
     confirmed     a team takes ownership after 0.35 s of control or a touch. It keeps it through
                   passes (flight / contested / loose) while its own touches are <= 2.5 s apart. The
@@ -163,6 +164,24 @@ class TacticalPhaseAnalyzer:
         L, W = c["pitch_length_m"], c["pitch_width_m"]
         inside = valid & (ball[:, 0] >= -m) & (ball[:, 0] <= L + m) & (ball[:, 1] >= -m) & (ball[:, 1] <= W + m)
         in_play = inside & tactical
+        # A ball hidden behind players for a moment is still in play: missing runs on a wide shot that
+        # follow play and last < deadball_duration_sec keep the previous state ("unknown").
+        i = 0
+        while i < n:
+            if valid[i] or not tactical[i]:
+                i += 1
+                continue
+            j = i
+            while j < n and not valid[j] and tactical[j]:
+                j += 1
+            if i > 0 and in_play[i - 1] and (t[j - 1] - t[i]) < c["deadball_duration_sec"]:
+                in_play[i:j] = True
+            i = j
+        # last known ball position, for zones and phase rules while the ball is hidden
+        ball_ff = ball.copy()
+        for k in range(1, n):
+            if np.isnan(ball_ff[k, 0]):
+                ball_ff[k] = ball_ff[k - 1]
         slow = valid & (speed <= c["deadball_speed_mps"])
         i = 0
         while i < n:
@@ -184,6 +203,12 @@ class TacticalPhaseAnalyzer:
         for k in range(n):
             if not in_play[k]:
                 raw.append("dead")
+                nearest.append((None, None))
+                touch.append(None)
+                prev_v = None
+                continue
+            if not valid[k]:
+                raw.append("unknown")
                 nearest.append((None, None))
                 touch.append(None)
                 prev_v = None
@@ -231,8 +256,8 @@ class TacticalPhaseAnalyzer:
         turnovers: dict[str, list[dict[str, Any]]] = {"home": [], "away": []}
         for tm in ("home", "away"):
             flip = np.array([(home_dirs.get(int(p), "ltr") == "rtl") == (tm == "home") for p in period_of_t])
-            bxt = np.where(flip, L - ball[:, 0], ball[:, 0])
-            byt = np.where(flip, W - ball[:, 1], ball[:, 1])
+            bxt = np.where(flip, L - ball_ff[:, 0], ball_ff[:, 0])
+            byt = np.where(flip, W - ball_ff[:, 1], ball_ff[:, 1])
 
             def team_x(k: int, x: float) -> float:
                 return L - x if flip[k] else x
@@ -244,8 +269,8 @@ class TacticalPhaseAnalyzer:
                 turnovers[tm].append({
                     "t": round(float(t[k]), 2),
                     "kind": kind,
-                    "x": round(float(ball[k, 0]), 2),
-                    "y": round(float(ball[k, 1]), 2),
+                    "x": round(float(ball_ff[k, 0]), 2),
+                    "y": round(float(ball_ff[k, 1]), 2),
                     "x_team": round(float(bxt[k]), 2),
                     "y_team": round(float(byt[k]), 2),
                     "zone": zone_of(float(bxt[k])),
@@ -288,7 +313,9 @@ class TacticalPhaseAnalyzer:
         """Central difference over ~velocity_dt_sec, within valid runs."""
         n = len(t)
         v = np.zeros((n, 2))
-        half = self.c["velocity_dt_sec"] / 2
+        # at low sample rates take at least the neighbouring samples
+        dt = float(np.median(np.diff(t))) if n > 1 else 0.1
+        half = max(self.c["velocity_dt_sec"] / 2, dt * 1.01)
         for i in range(n):
             if not valid[i]:
                 continue
