@@ -94,13 +94,43 @@ class Palette:
     shares: list[float] = field(default_factory=list)  # team_a, team_b, others...
 
 
+def _same_kit(a: np.ndarray, b: np.ndarray) -> bool:
+    """Two colour clusters that are one kit split by light and shade (same hue family, both coloured)."""
+    ca, cb = a / FEAT_W, b / FEAT_W
+    chroma_a, chroma_b = float(np.hypot(ca[1], ca[2])), float(np.hypot(cb[1], cb[2]))
+    if float(np.linalg.norm(a - b)) < 8.0:
+        return True
+    if chroma_a < 8.0 or chroma_b < 8.0:
+        return False  # white, grey, black kits are told apart by lightness
+    ha, hb = np.degrees(np.arctan2(ca[2], ca[1])), np.degrees(np.arctan2(cb[2], cb[1]))
+    dh = abs((ha - hb + 180.0) % 360.0 - 180.0)
+    return dh < 25.0 and abs(ca[0] - cb[0]) < 25.0
+
+
 def fit_palette(feats: list[np.ndarray], weights: list[float] | None = None) -> Palette | None:
     if len(feats) < 6:
         return None
     X = np.vstack(feats)
     w = np.asarray(weights if weights is not None else np.ones(len(X)), dtype=np.float64)
-    k = 4 if len(X) >= 12 else 2
+    k = 5 if len(X) >= 15 else 2
     C, lab = _kmeans(X, w, k)
+    # One kit often splits into a sunlit and a shaded cluster: merge those before picking the two teams,
+    # otherwise both "teams" can be the same shirt and the real second team ends up excluded.
+    mass = np.array([w[lab == j].sum() for j in range(len(C))])
+    group = list(range(len(C)))
+    for j in np.argsort(-mass):
+        for i in np.argsort(-mass):
+            if i == j:
+                break
+            if group[i] == i and mass[i] > 0 and mass[j] > 0 and _same_kit(C[i], C[j]):
+                group[j] = i
+                break
+    roots = sorted({group[j] for j in range(len(C))})
+    new_lab = np.array([roots.index(group[l]) for l in lab])
+    C = np.array([np.average(X[new_lab == r], axis=0, weights=w[new_lab == r]) if np.any(new_lab == r) else C[roots[r]] for r in range(len(roots))])
+    lab = new_lab
+    if len(C) < 2:
+        return None
     mass = np.array([w[lab == j].sum() for j in range(len(C))])
     order = np.argsort(-mass)
     t0, t1 = order[0], order[1]

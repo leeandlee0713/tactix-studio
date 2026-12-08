@@ -11,6 +11,9 @@ from app.vision.detectors.base import BaseDetector, Detection
 CLASS_NAMES = {0: "player", 1: "goalkeeper", 2: "referee", 3: "ball"}
 
 
+LINE_MIN_SPAN = 24
+
+
 class RTDETRDetector(BaseDetector):
     """
     Apache-2.0 RT-DETR ONNX adapter.
@@ -75,7 +78,9 @@ class RTDETRDetector(BaseDetector):
 
         # Restrict detections to the main pitch turf convex hull so stadium crowds/stands are excluded
         k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-        turf_closed = cv2.morphologyEx(green, cv2.MORPH_CLOSE, k_close)
+        # open first: scattered green specks in a crowd must not bridge the stands into the turf
+        turf_open = cv2.morphologyEx(green, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+        turf_closed = cv2.morphologyEx(turf_open, cv2.MORPH_CLOSE, k_close)
         g_cnts, _ = cv2.findContours(turf_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         pitch_mask = np.zeros_like(green)
         if g_cnts:
@@ -92,7 +97,7 @@ class RTDETRDetector(BaseDetector):
         # sides of them. Removing every white pixel cuts players in white shirts or shorts in half.
         white_lines = cv2.inRange(hsv, np.array([0, 0, 185]), np.array([180, 55, 255]))
         g = green > 0
-        R = 2
+        R = 3
         gp = np.pad(g, R)
         hh, ww = g.shape
         up = np.zeros_like(g)
@@ -105,8 +110,39 @@ class RTDETRDetector(BaseDetector):
             lf |= gp[R : R + hh, R - d : R - d + ww]
             rt |= gp[R : R + hh, R + d : R + d + ww]
         line_like = ((white_lines > 0) & ((up & dn) | (lf & rt))).astype(np.uint8) * 255
-        fg = cv2.bitwise_and(cv2.bitwise_not(green), pitch_mask)
+        # Foreground = differs from the local turf colour (median background keeps mowing stripes and
+        # shade). Unlike "not green" this keeps legs, socks and dark kits, so a box covers the whole
+        # player down to the feet, which the camera model needs for scale and position.
+        bg = cv2.medianBlur(work, 31)
+        d = cv2.cvtColor(work, cv2.COLOR_BGR2Lab).astype(np.float32) - cv2.cvtColor(bg, cv2.COLOR_BGR2Lab).astype(np.float32)
+        # colour change, or a strong lightness change (white kit, dark shorts); a shadow on the turf only
+        # darkens it a little, so it stays background
+        d_ab = np.sqrt(d[..., 1] ** 2 + d[..., 2] ** 2)
+        # Saturated turf hue (lit or in shadow) is never a player: this keeps the shadow off the feet, so
+        # the box bottom is the contact point and its height is the body height.
+        turf_hue = (hsv[..., 0] >= 35) & (hsv[..., 0] <= 85) & (hsv[..., 1] >= 110) & (d_ab < 25.0)
+        differs = (((d_ab > 10.0) | (np.abs(d[..., 0]) > 38.0)) & ~turf_hue).astype(np.uint8) * 255
+        # only things standing on turf: the local background must be grass (drops score bugs, crowd)
+        bg_green = cv2.inRange(cv2.cvtColor(bg, cv2.COLOR_BGR2HSV), np.array([25, 25, 25]), np.array([95, 255, 255]))
+        fg = cv2.bitwise_and(cv2.bitwise_and(differs, bg_green), pitch_mask)
+        # the soft edges of a marking are left over as thin strands that glue players to the line:
+        # widen the removed stroke by a pixel and cut strands narrower than 3 px
+        # A marking is long; the white shirt or socks of a small, distant player is a short patch that
+        # passes the same "white with turf on both sides" test. Keep only long strokes.
+        # Dashes of an aliased diagonal line are joined first so they count as one long stroke.
+        joined = cv2.dilate(line_like, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+        n_l, lab_l, st_l, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+        if n_l > 1:
+            span = np.maximum(st_l[:, cv2.CC_STAT_WIDTH], st_l[:, cv2.CC_STAT_HEIGHT])
+            keep = span >= LINE_MIN_SPAN
+            keep[0] = False
+            line_like = cv2.bitwise_and(line_like, keep[lab_l].astype(np.uint8) * 255)
+        line_like = cv2.dilate(line_like, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
         fg = cv2.bitwise_and(fg, cv2.bitwise_not(line_like))
+        fg = cv2.bitwise_and(
+            cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 1))),
+            cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 3))),
+        )
         # Join head, shirt, shorts and legs of one player (they can be split by thin turf gaps)
         fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
         contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -122,8 +158,45 @@ class RTDETRDetector(BaseDetector):
             if area < 16 or area > (w_img * h_img * 0.05):
                 continue
             aspect = bh / max(1.0, float(bw))
+            # a player stands on turf: the strip under the feet is grass (crowd and stands are not)
+            if y + bh + 1 < h_img:
+                below = green[y + bh + 1 : min(h_img, y + bh + 4), x : x + bw]
+                if below.size and float(np.count_nonzero(below)) / below.size < 0.3:
+                    continue
             # Upright player silhouette on wide-angle tactical footage
-            if 7 <= bh <= 90 and 3 <= bw <= 45 and 0.8 <= aspect <= 4.5:
+            # a player fills a good part of the box; a piece of pitch line does not
+            fill = float(np.count_nonzero(fg[y : y + bh, x : x + bw])) / float(area)
+            # a shadow on the turf is just darker grass: no colour of its own
+            m = fg[y : y + bh, x : x + bw] > 0
+            # an all-white compact blob is the ball (its seam can split it into two upright halves),
+            # not a player: a player in a white kit still shows skin, shorts, socks or boots
+            if m.any() and float((white_lines[y : y + bh, x : x + bw] > 0)[m].mean()) > 0.7 and bh <= 16:
+                continue
+            if m.any() and float(d_ab[y : y + bh, x : x + bw][m].mean()) < 9.0 and float(d[y : y + bh, x : x + bw, 0][m].mean()) < -15.0:
+                continue
+            if 8 <= bh <= 90 and 0.45 <= aspect < 0.95 and fill >= 0.28 and bw >= 10:
+                # two players side by side: split at the emptiest column near the middle
+                cols = np.count_nonzero(fg[y : y + bh, x : x + bw], axis=0)
+                lo, hi = int(bw * 0.3), max(int(bw * 0.3) + 1, int(bw * 0.7))
+                cut = lo + int(np.argmin(cols[lo:hi]))
+                for sx0, sx1 in ((x, x + cut), (x + cut, x + bw)):
+                    sub = fg[y : y + bh, sx0:sx1]
+                    rows = np.nonzero(sub.any(axis=1))[0]
+                    cs = np.nonzero(sub.any(axis=0))[0]
+                    if len(rows) < 8 or len(cs) < 3 or len(rows) < 1.2 * len(cs):
+                        continue
+                    dets.append(
+                        Detection(
+                            float((sx0 + cs[0]) * inv_s),
+                            float((y + rows[0]) * inv_s),
+                            float((sx0 + cs[-1] + 1) * inv_s),
+                            float((y + rows[-1] + 1) * inv_s),
+                            0.6,
+                            "player",
+                        )
+                    )
+                continue
+            if 8 <= bh <= 90 and 3 <= bw <= 45 and 0.95 <= aspect <= 4.5 and fill >= 0.28:
                 dets.append(
                     Detection(
                         float(x * inv_s),
@@ -134,6 +207,12 @@ class RTDETRDetector(BaseDetector):
                         "player",
                     )
                 )
+
+        # A compact blob much shorter than the players around it is the ball (or a boot), not a player.
+        hs = [d.y2 - d.y1 for d in dets]
+        if len(hs) >= 5:
+            med_h = float(np.median(hs))
+            dets = [d for d in dets if not ((d.y2 - d.y1) < 0.55 * med_h and (d.y2 - d.y1) < 1.7 * (d.x2 - d.x1))]
 
         # Ball candidates: small compact bright blobs inside the pitch hull. A ball stands alone on the
         # turf; pieces of pitch lines, ad boards and socks have more white right next to them.
@@ -152,6 +231,16 @@ class RTDETRDetector(BaseDetector):
             ring = g[max(0, y - 3) : y + bh + 3, max(0, x - 3) : x + bw + 3]
             ring_ratio = float(ring.mean()) if ring.size else 0.0
             if ring_ratio < 0.45:
+                continue
+            # white shorts, socks or a white shirt are not the ball: drop candidates on a player's body
+            # above the feet (a ball at the feet sits in the lowest quarter of the box)
+            cx, cy = (x + bw / 2.0) * inv_s, (y + bh / 2.0) * inv_s
+            on_body = any(
+                p.x1 - 1 <= cx <= p.x2 + 1 and p.y1 - 1 <= cy <= p.y2 - 0.25 * (p.y2 - p.y1)
+                for p in dets
+                if p.cls == "player"
+            )
+            if on_body:
                 continue
             dets.append(
                 Detection(
