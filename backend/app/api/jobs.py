@@ -263,3 +263,92 @@ def get_job_source_video(job_id: str, mgr: JobManager = Depends(get_job_manager)
     if not job or not job.video_path or not job.video_path.exists():
         raise HTTPException(status_code=404, detail="Source video not found")
     return FileResponse(job.video_path)
+
+
+class TeamSetupRequest(BaseModel):
+    home_key: str  # "team_a" | "team_b": which recognised shirt colour is 'our team'
+
+
+def _team_setup_payload(state: dict[str, Any]) -> dict[str, Any]:
+    ts = state.get("team_setup") or {}
+    pal = ts.get("palette") or {}
+    crops = (ts.get("colors") or {}).get("sample_crops_base64") or {}
+    return {
+        "ready": bool(pal),
+        "home_key": ts.get("home_key"),
+        "confirmed": bool(ts.get("confirmed")),
+        "teams": [
+            {"key": k, "hex": (pal.get(k) or {}).get("hex"), "share": (pal.get(k) or {}).get("share"), "thumbs": crops.get(k, [])}
+            for k in ("team_a", "team_b")
+            if k in pal
+        ],
+        "referee": {
+            "hex": ((ts.get("colors") or {}).get("referee") or {}).get("hex"),
+            "thumbs": crops.get("referee", []),
+        },
+        "roster_summary": ts.get("roster_summary"),
+    }
+
+
+@router.get("/{job_id}/preview-teams")
+def preview_teams(job_id: str, mgr: JobManager = Depends(get_job_manager)) -> dict[str, Any]:
+    """The two shirt colours recognised so far (with thumbnails) and the excluded referee colour.
+
+    Available as soon as the first wide shots have been sampled (job stage "teams_ready"), while the
+    analysis keeps running.
+    """
+    job = mgr.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    state = load_project_state(job.project_id, base_dir=mgr.base_dir)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Project state not found")
+    return {"job_id": job_id, **_team_setup_payload(state)}
+
+
+@router.post("/{job_id}/team-setup")
+def set_team_setup(job_id: str, req: TeamSetupRequest, mgr: JobManager = Depends(get_job_manager)) -> dict[str, Any]:
+    """Make the chosen shirt colour 'our team' (home). Swaps home/away labels if needed and recomputes."""
+    if req.home_key not in ("team_a", "team_b"):
+        raise HTTPException(status_code=400, detail="home_key must be team_a or team_b")
+    job = mgr.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    state = load_project_state(job.project_id, base_dir=mgr.base_dir)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Project state not found")
+    ts = state.setdefault("team_setup", {})
+    current = ts.get("home_key") or "team_a"
+    swap = current != req.home_key
+    pdir = project_dir(job.project_id, base_dir=mgr.base_dir)
+    if swap:
+        tracks_df, frames_df = load_all_tracks_and_frames(pdir)
+        if not tracks_df.empty:
+            tm = tracks_df["team"].copy()
+            tracks_df.loc[tm == "home", "team"] = "away"
+            tracks_df.loc[tm == "away", "team"] = "home"
+            if "visible_home" in frames_df.columns:
+                frames_df[["visible_home", "visible_away"]] = frames_df[["visible_away", "visible_home"]].to_numpy()
+            write_all_chunks(pdir, tracks_df, frames_df)
+        # roster entries and merges are keyed by team: swap them too
+        for r in state.get("roster", []):
+            if r.get("team") in ("home", "away"):
+                r["team"] = "away" if r["team"] == "home" else "home"
+        for m in state.get("id_merges", []):
+            if m.get("team") in ("home", "away"):
+                m["team"] = "away" if m["team"] == "home" else "home"
+        colors = ts.get("colors") or {}
+        colors["home"], colors["away"] = colors.get("away"), colors.get("home")
+        crops = colors.get("sample_crops_base64") or {}
+        crops["home"], crops["away"] = crops.get("away", []), crops.get("home", [])
+    ts["home_key"] = req.home_key
+    ts["confirmed"] = True
+    pal = ts.get("palette") or {}
+    away_key = "team_b" if req.home_key == "team_a" else "team_a"
+    for side, key in (("home", req.home_key), ("away", away_key)):
+        hx = (pal.get(key) or {}).get("hex")
+        if hx and state.get("teams", {}).get(side) is not None:
+            state["teams"][side]["color"] = hx
+    save_project_state(state, base_dir=mgr.base_dir)
+    metrics = mgr.recalculate_job(job_id)
+    return {"job_id": job_id, "swapped": swap, **_team_setup_payload(state), "metrics": metrics}

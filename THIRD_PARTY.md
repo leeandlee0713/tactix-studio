@@ -32,6 +32,7 @@
 ## Frontend Dependencies
 - `react`, `react-dom` (MIT)
 - `konva`, `react-konva` (MIT)
+- `jspdf` (MIT) for the insights PDF export; its optional helpers `html2canvas` (MIT), `canvg` (MIT) and `dompurify` (Apache-2.0 / MPL-2.0, used under Apache-2.0) are bundled only when that export is opened
 - `zustand` (MIT)
 - `vite`, `tailwindcss`, `vitest` (MIT)
 - `lucide-react` (ISC)

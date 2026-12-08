@@ -109,13 +109,38 @@ export async function exportTelestrationInBrowser(opts: {
         const [cx, cy] = toPx(l.anchor.x, l.anchor.y);
         ctx.font = `600 20px ${tokens.font}`;
         ctx.fillText(l.text ?? '', cx, cy);
-      } else if (l.type === 'arrow' && l.points?.length >= 2) {
-        const [x0, y0] = toPx(l.points[0].x, l.points[0].y);
-        const [x1, y1] = toPx(l.points[1].x, l.points[1].y);
+      } else if (l.type === 'spotlight' && l.anchor) {
+        const [cx, cy] = toPx(l.anchor.x, l.anchor.y);
+        ctx.fillStyle = `rgba(0,0,0,${l.style?.opacity ?? 0.55})`;
         ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
+        ctx.rect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.ellipse(cx, cy, 60, Hinv ? 26 : 60, 0, 0, Math.PI * 2, true);
+        ctx.fill();
+      } else if ((l.type === 'arrow' || l.type === 'block_line' || l.type === 'polygon') && l.points?.length >= 2) {
+        // players' positions when the shape was drawn (the live app makes them follow the players)
+        const px = (l.points as any[]).map((p) => toPx(p.x, p.y));
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        px.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        if (l.type === 'polygon') {
+          ctx.closePath();
+          ctx.globalAlpha = l.style?.opacity ?? 0.22;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
         ctx.stroke();
+        if (l.type === 'arrow') {
+          const [xa, ya] = px[px.length - 2];
+          const [xb, yb] = px[px.length - 1];
+          const ang = Math.atan2(yb - ya, xb - xa);
+          ctx.beginPath();
+          ctx.moveTo(xb, yb);
+          ctx.lineTo(xb - 14 * Math.cos(ang - 0.45), yb - 14 * Math.sin(ang - 0.45));
+          ctx.lineTo(xb - 14 * Math.cos(ang + 0.45), yb - 14 * Math.sin(ang + 0.45));
+          ctx.closePath();
+          ctx.fill();
+        }
       }
       ctx.restore();
     }

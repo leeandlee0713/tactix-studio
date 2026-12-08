@@ -3,6 +3,10 @@ import { Arrow, Circle, Group, Layer, Line, Rect, Stage, Text } from 'react-konv
 import { getPositionKo } from '../data/positions';
 import { useElementWidth } from '../hooks/useElementWidth';
 import { BoardOverlay, LabelMode, TrackRow, useProjectStore } from '../store/projectStore';
+import { ballTrail, buildTrackIndex, passesInRange, sampleSeries, timelineValueAt } from '../engine/boardData';
+import { PHASE_LABEL_KO, type Phase } from '../engine/phases';
+import { flippedPeriods, useApplyPatch } from '../hooks/useApplyPatch';
+import { ArrowUpDown } from 'lucide-react';
 import { tokens } from '../theme/tokens';
 
 export type BoardOrientation = 'landscape' | 'portrait';
@@ -205,14 +209,12 @@ export function interpolateFrameTracks(tracks: TrackRow[], t: number): {
 }
 
 const OVERLAY_OPTIONS: Array<{ key: BoardOverlay; label: string; hint: string }> = [
-  { key: 'trails', label: '공 이동 경로', hint: '최근 2초 동안 공이 지나간 길' },
-  { key: 'position_labels', label: '포지션 이름', hint: '선수 아래에 포지션 약어 표시' },
+  { key: 'opponent', label: '상대팀 함께 보기', hint: '두 팀을 한 판에 겹쳐 보기' },
+  { key: 'trails', label: '공 이동 경로', hint: '최근 2초 동안 공이 지나간 길과 패스 궤적' },
   { key: 'line_gaps', label: '라인 간격', hint: '수비 라인 높이와 미드필드까지의 거리' },
-  { key: 'avg_formation_in', label: '평균 위치 (공격)', hint: '공을 가졌을 때 선수별 평균 위치' },
-  { key: 'avg_formation_out', label: '평균 위치 (수비)', hint: '공이 없을 때 선수별 평균 위치' },
-  { key: 'ball_heatmap_in', label: '공 머문 곳 (공격)', hint: '공을 가졌을 때 공이 오래 머문 구역' },
-  { key: 'ball_heatmap_out', label: '공 머문 곳 (수비)', hint: '상대가 공을 가졌을 때 공이 머문 구역' },
-  { key: 'visibility', label: '잠깐 사라진 선수', hint: '화면 밖으로 나간 선수를 1초간 점선으로 표시' },
+  { key: 'ball_heatmap_in', label: '공격 시 볼 점유 히트맵', hint: '우리가 공을 가졌을 때 공이 머문 구역' },
+  { key: 'ball_heatmap_out', label: '수비 시 상대 볼 위치 히트맵', hint: '상대가 공을 가졌을 때 공이 머문 구역' },
+  { key: 'visibility', label: '화면 밖 선수 표시', hint: '화면 밖으로 나간 선수를 1초간 점선으로 표시' },
 ];
 
 const LABEL_MODES: Array<{ mode: LabelMode; label: string }> = [
@@ -222,6 +224,9 @@ const LABEL_MODES: Array<{ mode: LabelMode; label: string }> = [
 ];
 
 const LINE = 'rgba(255,255,255,0.72)';
+const TEAM_NAME = { home: '우리팀', away: '상대팀' } as const;
+
+type Side = 'home' | 'away';
 
 export const TacticalBoard: React.FC = () => {
   const {
@@ -236,26 +241,26 @@ export const TacticalBoard: React.FC = () => {
     overlays,
     selectedTeam,
     boardOrientation,
+    boardMode,
+    boardStructure,
+    activeSequence,
     setCurrentTime,
     setLabelMode,
     toggleOverlay,
     setSelectedTeam,
     setBoardOrientation,
+    setBoardStructure,
+    playSequence,
+    showBaseFormation,
   } = useProjectStore();
+  const { apply, saving } = useApplyPatch();
 
-  const [popover, setPopover] = useState<{
-    x: number;
-    y: number;
-    position: string;
-    shares?: Record<string, number>;
-    label: string;
-  } | null>(null);
+  const [popover, setPopover] = useState<{ x: number; y: number; position: string; shares?: Record<string, number>; label: string } | null>(null);
   const [wrapRef, wrapWidth] = useElementWidth<HTMLDivElement>();
 
+  // One clock for the video, the board and the timeline: requestAnimationFrame, so playback runs at the display rate
   const rafRef = useRef<number | null>(null);
   const lastNowRef = useRef<number>(0);
-
-  // rAF clock synced to currentTime (SPEC 8.4)
   useEffect(() => {
     if (!playing) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -265,9 +270,10 @@ export const TacticalBoard: React.FC = () => {
     const tick = (now: number) => {
       const dt = ((now - lastNowRef.current) / 1000) * playbackRate;
       lastNowRef.current = now;
-      const cur = useProjectStore.getState().currentTime;
-      const next = cur + dt;
-      setCurrentTime(next >= duration ? 0 : next);
+      const st = useProjectStore.getState();
+      const next = st.currentTime + dt;
+      if (st.loopRange && next > st.loopRange[1]) setCurrentTime(st.loopRange[0]);
+      else setCurrentTime(next >= duration ? 0 : next);
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
@@ -279,20 +285,26 @@ export const TacticalBoard: React.FC = () => {
   const orientation: BoardOrientation = boardOrientation;
   const { W, H, box } = boardLayout(orientation);
   const scale = wrapWidth > 0 ? Math.min(1.4, wrapWidth / W) : 1;
+  const opp: Side = selectedTeam === 'home' ? 'away' : 'home';
 
+  // The selected team always attacks up (portrait) or right (landscape). A right-to-left team is rotated 180 degrees.
   const homeDir = projectState?.periods?.[0]?.home_attack_direction ?? 'ltr';
-  const flipHomeRtl = homeDir === 'rtl';
+  const selAttacksRtl = (homeDir === 'rtl') === (selectedTeam === 'home');
   const P = (x: number, y: number, flip = false) => pitchToBoard(x, y, flip, orientation);
-  const pts = (list: Array<[number, number]>) => list.flatMap(([x, y]) => {
-    const p = P(x, y);
-    return [p.x, p.y];
-  });
-  // Team-normalised metrics (each team attacking left -> right) shown in the board's frame
-  const teamXY = (x: number, y: number) => (selectedTeam === 'away' ? P(105 - x, 68 - y) : P(x, y));
+  const R = (x: number, y: number) => P(x, y, selAttacksRtl); // raw pitch metres
+  const pts = (list: Array<[number, number]>) =>
+    list.flatMap(([x, y]) => {
+      const p = P(x, y);
+      return [p.x, p.y];
+    });
+  // team coordinates (that team attacks +x) of either side, in the selected team's frame
+  const teamXY = (side: Side, x: number, y: number) => (side === selectedTeam ? P(x, y) : P(105 - x, 68 - y));
 
-  const { players, ball } = useMemo(() => interpolateFrameTracks(tracks, currentTime), [tracks, currentTime]);
+  const index = useMemo(() => buildTrackIndex(tracks), [tracks]);
+  const timeline = metrics?.possession_timeline;
+  const live = boardMode !== 'base';
 
-  const playerMetaByTrack = useMemo(() => {
+  const metaByKey = useMemo(() => {
     const map = new Map<string, any>();
     for (const tm of ['home', 'away'] as const) {
       for (const p of metrics?.teams?.[tm]?.player_avg_positions ?? []) {
@@ -301,27 +313,69 @@ export const TacticalBoard: React.FC = () => {
     }
     return map;
   }, [metrics]);
-
   const slotPosByTeam = useMemo(() => {
-    const out: Record<'home' | 'away', Map<number, string>> = { home: new Map(), away: new Map() };
-    for (const tm of ['home', 'away'] as const) {
-      for (const r of metrics?.teams?.[tm]?.roles ?? []) out[tm].set(r.slot, r.position);
-    }
+    const out: Record<Side, Map<number, string>> = { home: new Map(), away: new Map() };
+    for (const tm of ['home', 'away'] as const) for (const r of metrics?.teams?.[tm]?.roles ?? []) out[tm].set(r.slot, r.position);
     return out;
   }, [metrics]);
 
   const teamMetrics = metrics?.teams?.[selectedTeam];
-  const formTitle = teamMetrics?.formation?.overall?.string ?? teamMetrics?.formation?.in_possession?.string ?? null;
-  const M = orientation === 'landscape' ? box.w / 105 : box.w / 68;
+  const sequences: any[] = teamMetrics?.sequences ?? [];
   const teamColor = selectedTeam === 'home' ? tokens.home : tokens.away;
+  const colorOf = (side: string) => (side === 'home' ? tokens.home : tokens.away);
+  const M = orientation === 'landscape' ? box.w / 105 : box.w / 68;
 
-  const heatmapBlock = overlays.ball_heatmap_in
-    ? teamMetrics?.ball_zone_time?.in_possession?.zones18
-    : overlays.ball_heatmap_out
-    ? teamMetrics?.ball_zone_time?.out_of_possession_opponent_ball?.zones18
-    : null;
+  // ---- live / sequence frame ---------------------------------------------------------------
+  const frame = useMemo(() => {
+    if (!live) return null;
+    const players = index.players
+      .filter((s) => s.team === selectedTeam || overlays.opponent)
+      .map((s) => ({ s, p: sampleSeries(s, currentTime) }))
+      .filter((m): m is { s: (typeof index.players)[number]; p: NonNullable<ReturnType<typeof sampleSeries>> } => !!m.p);
+    const ball = index.ball ? sampleSeries(index.ball, currentTime, 0.8, 0.5) : null;
+    const carrier = timelineValueAt<string>(timeline, 'ball_carrier_id', currentTime);
+    const phase = teamMetrics?.phases_per_frame
+      ? timelineValueAt<Phase>({ t: timeline?.t, compressed: timeline?.compressed, v: teamMetrics.phases_per_frame }, 'v', currentTime)
+      : null;
+    return { players, ball, carrier, phase, trail: overlays.trails ? ballTrail(index.ball, currentTime) : [] };
+  }, [live, index, currentTime, selectedTeam, overlays.opponent, overlays.trails, timeline, teamMetrics]);
 
-  // Pitch markings in metres (both ends)
+  const passWindow = boardMode === 'sequence' ? -1 : Math.floor(currentTime);
+  const passes = useMemo(() => {
+    if (!live || !overlays.trails) return [];
+    const seqMode = boardMode === 'sequence' && activeSequence;
+    const t0 = seqMode ? activeSequence.t_start : passWindow - 4;
+    const t1 = seqMode ? activeSequence.t_end : passWindow + 1;
+    return passesInRange(timeline, index.ball, t0, t1).filter((p) => p.team === selectedTeam || overlays.opponent);
+  }, [live, overlays.trails, overlays.opponent, boardMode, activeSequence, passWindow, timeline, index, selectedTeam]);
+
+  // ---- settled formation (first screen) ------------------------------------------------------
+  const settledKey = boardStructure === 'attack' ? 'attack' : 'defense';
+  const oppKey = boardStructure === 'attack' ? 'defense' : 'attack';
+  const ourShape = teamMetrics?.settled_formations?.[settledKey];
+  const oppShape = metrics?.teams?.[opp]?.settled_formations?.[oppKey];
+
+  const labelFor = (side: Side, key: string, isGk: boolean, roleSlot = -1, jersey = -1) => {
+    const meta = metaByKey.get(key);
+    const slotPos = slotPosByTeam[side]?.get(roleSlot);
+    const posAbbr: string = meta?.primary_position ?? slotPos ?? (isGk ? 'GK' : '');
+    const num = meta?.jersey_num ?? (jersey > 0 ? jersey : null);
+    let text = '';
+    if (labelMode === 'number') text = num ? String(num) : posAbbr;
+    else if (labelMode === 'position') text = posAbbr || (num ? String(num) : '');
+    else text = meta?.name || (num ? String(num) : posAbbr);
+    return { text, posAbbr, meta, num };
+  };
+
+  const headerShape = !live
+    ? ourShape?.shape
+      ? `${boardStructure === 'attack' ? '공격 구조' : '수비 구조'} ${ourShape.shape}`
+      : '안정 구간을 찾지 못했어요'
+    : boardMode === 'sequence' && activeSequence
+    ? activeSequence.label
+    : '전체 장면';
+
+  // Pitch markings in metres
   const markings: Array<Array<[number, number]>> = [
     [[0, 0], [105, 0], [105, 68], [0, 68], [0, 0]],
     [[52.5, 0], [52.5, 68]],
@@ -330,7 +384,6 @@ export const TacticalBoard: React.FC = () => {
     markings.push([[gx, 13.84], [gx + s * 16.5, 13.84], [gx + s * 16.5, 54.16], [gx, 54.16]]);
     markings.push([[gx, 24.84], [gx + s * 5.5, 24.84], [gx + s * 5.5, 43.16], [gx, 43.16]]);
     markings.push([[gx, 30.34], [gx - s * 1.6, 30.34], [gx - s * 1.6, 37.66], [gx, 37.66]]);
-    // penalty arc outside the box
     const arc: Array<[number, number]> = [];
     const half = Math.acos(5.5 / 9.15);
     for (let k = 0; k <= 16; k++) {
@@ -340,54 +393,152 @@ export const TacticalBoard: React.FC = () => {
     markings.push(arc);
   }
   const stripeCount = 12;
+  const heatmapBlock = overlays.ball_heatmap_in
+    ? teamMetrics?.ball_zone_time?.in_possession?.zones18
+    : overlays.ball_heatmap_out
+    ? teamMetrics?.ball_zone_time?.out_of_possession_opponent_ball?.zones18
+    : null;
+  const r0 = orientation === 'landscape' ? 12.5 : 10.5;
+
+  const marker = (opts: {
+    key: string;
+    side: Side;
+    x: number;
+    y: number;
+    isGk: boolean;
+    ghost?: boolean;
+    alpha?: number;
+    roleSlot?: number;
+    jersey?: number;
+    trackId?: number;
+    carrier?: boolean;
+    dim?: boolean;
+  }) => {
+    const col = colorOf(opts.side);
+    const { text, posAbbr, meta, num } = labelFor(opts.side, opts.key, opts.isGk, opts.roleSlot, opts.jersey);
+    const fontSize = (text.length > 2 ? 8.5 : 11) * (r0 / 12.5);
+    return (
+      <Group
+        key={`${opts.side}-${opts.key}`}
+        x={opts.x}
+        y={opts.y}
+        opacity={(opts.alpha ?? 1) * (opts.dim ? 0.55 : 1)}
+        onClick={(e) => {
+          e.cancelBubble = true;
+          const sp = e.target.getStage()?.getPointerPosition() ?? { x: opts.x, y: opts.y };
+          if (posAbbr) {
+            setPopover({
+              x: sp.x,
+              y: sp.y,
+              position: posAbbr,
+              shares: meta?.position_shares,
+              label: meta?.name || (num ? `등번호 ${num}` : `인식 번호 ${opts.trackId ?? opts.key.split('#')[1]}`),
+            });
+          }
+        }}
+      >
+        {opts.carrier && <Circle radius={r0 + 5} stroke="#ffffff" strokeWidth={2} />}
+        {opts.ghost ? (
+          <Circle radius={r0} stroke={col} strokeWidth={1.5} dash={[4, 3]} />
+        ) : (
+          <>
+            <Circle radius={r0} fill={col} stroke={opts.isGk ? '#ffffff' : 'rgba(0,0,0,0.35)'} strokeWidth={opts.isGk ? 2 : 1} />
+            <Text x={-r0 - 4} y={-fontSize / 2 + 0.5} width={(r0 + 4) * 2} align="center" text={text} fill={tokens.board.markerText} fontSize={fontSize} fontStyle="600" fontFamily={tokens.font} />
+          </>
+        )}
+      </Group>
+    );
+  };
 
   return (
     <section className="panel flex flex-col">
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4">
-        <div className="flex items-baseline gap-3">
-          <h2 className="text-[15px] font-semibold text-ink">전술판</h2>
-          <span className="text-[13px] text-ink-2 tabular-nums">
-            {formTitle ? `${selectedTeam === 'home' ? '홈' : '원정'} ${formTitle}` : '포메이션 계산 전'}
-          </span>
+        <div className="flex min-w-0 items-baseline gap-3">
+          <h2 className="panel-title">작전판</h2>
+          <span className="truncate text-[13px] text-ink-2 tabular-nums">{headerShape}</span>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="seg" role="group" aria-label="팀 선택">
-            {(['home', 'away'] as const).map((tm) => (
-              <button key={tm} type="button" aria-pressed={selectedTeam === tm} onClick={() => setSelectedTeam(tm)} className="seg-btn">
-                <span className="team-dot" style={{ background: tm === 'home' ? tokens.home : tokens.away }} />
-                {tm === 'home' ? '홈' : '원정'}
+        <div className="seg" role="group" aria-label="분석할 팀">
+          {(['home', 'away'] as const).map((tm) => (
+            <button
+              key={tm}
+              type="button"
+              aria-pressed={selectedTeam === tm}
+              onClick={() => {
+                setSelectedTeam(tm);
+                if (boardMode === 'sequence') showBaseFormation();
+              }}
+              className="seg-btn"
+            >
+              <span className="team-dot" style={{ background: colorOf(tm) }} />
+              {TEAM_NAME[tm]}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <nav className="flex flex-wrap items-center gap-1.5 px-4 pt-3" aria-label={`${TEAM_NAME[selectedTeam]} 장면`}>
+        <button type="button" className="chip" aria-pressed={boardMode === 'base'} onClick={showBaseFormation}>
+          기본 포메이션 보기
+        </button>
+        {sequences.length === 0 && <span className="px-1 text-[12px] text-muted">3초 넘게 이어진 장면이 아직 없어요</span>}
+        {sequences.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            className="chip font-mono text-[12px] tabular-nums"
+            aria-pressed={boardMode === 'sequence' && activeSequence?.id === s.id}
+            onClick={() => playSequence(s)}
+            title="이 장면을 반복 재생"
+          >
+            {s.label}
+          </button>
+        ))}
+      </nav>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {!live && (
+            <div className="seg" role="group" aria-label="구조">
+              <button type="button" className="seg-btn" aria-pressed={boardStructure === 'attack'} onClick={() => setBoardStructure('attack')}>
+                공격 구조
+              </button>
+              <button type="button" className="seg-btn" aria-pressed={boardStructure === 'defense'} onClick={() => setBoardStructure('defense')}>
+                수비 구조
+              </button>
+            </div>
+          )}
+          <div className="seg" role="group" aria-label="선수 표시">
+            {LABEL_MODES.map(({ mode, label }) => (
+              <button key={mode} type="button" aria-pressed={labelMode === mode} onClick={() => setLabelMode(mode)} className="seg-btn">
+                {label}
               </button>
             ))}
           </div>
-          <div className="seg" role="group" aria-label="전술판 방향">
-            {(['landscape', 'portrait'] as const).map((o) => (
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="seg" role="group" aria-label="작전판 방향">
+            {(['portrait', 'landscape'] as const).map((o) => (
               <button key={o} type="button" aria-pressed={orientation === o} onClick={() => setBoardOrientation(o)} className="seg-btn">
                 {o === 'landscape' ? '가로' : '세로'}
               </button>
             ))}
           </div>
-        </div>
-      </header>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3">
-        <div className="seg" role="group" aria-label="선수 표시">
-          {LABEL_MODES.map(({ mode, label }) => (
-            <button key={mode} type="button" aria-pressed={labelMode === mode} onClick={() => setLabelMode(mode)} className="seg-btn">
-              {label}
-            </button>
-          ))}
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            disabled={!projectState || saving}
+            onClick={() => apply({ periods: flippedPeriods(projectState) })}
+            title="자동으로 정한 공격 방향이 틀렸을 때 눌러 주세요. 선택한 팀은 항상 위로 공격하게 그려요."
+          >
+            <ArrowUpDown size={16} strokeWidth={1.5} />
+            공격 방향 반전 (↑ / ↓)
+          </button>
         </div>
       </div>
+
       <div className="flex flex-wrap gap-1 px-4 pt-2">
         {OVERLAY_OPTIONS.map((opt) => (
-          <button
-            key={opt.key}
-            type="button"
-            title={opt.hint}
-            aria-pressed={overlays[opt.key]}
-            onClick={() => toggleOverlay(opt.key)}
-            className="chip"
-          >
+          <button key={opt.key} type="button" title={opt.hint} aria-pressed={overlays[opt.key]} onClick={() => toggleOverlay(opt.key)} className="chip">
             {opt.label}
           </button>
         ))}
@@ -403,25 +554,15 @@ export const TacticalBoard: React.FC = () => {
             if (e.target === e.target.getStage()) setPopover(null);
           }}
         >
-          <Layer>
+          <Layer listening={false}>
             <Rect x={0} y={0} width={W} height={H} fill={tokens.board.surround} />
             <Rect x={box.x} y={box.y} width={box.w} height={box.h} fill={tokens.board.grass} />
             {Array.from({ length: stripeCount / 2 }).map((_, i) => {
               const x0 = (105 / stripeCount) * (i * 2);
               const a = P(x0, 0);
               const b = P(x0 + 105 / stripeCount, 68);
-              return (
-                <Rect
-                  key={i}
-                  x={Math.min(a.x, b.x)}
-                  y={Math.min(a.y, b.y)}
-                  width={Math.abs(b.x - a.x)}
-                  height={Math.abs(b.y - a.y)}
-                  fill={tokens.board.stripe}
-                />
-              );
+              return <Rect key={i} x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(b.x - a.x)} height={Math.abs(b.y - a.y)} fill={tokens.board.stripe} />;
             })}
-
             {heatmapBlock &&
               Object.entries(heatmapBlock).map(([zidStr, val]: [string, any]) => {
                 const zid = Number(zidStr) - 1;
@@ -429,32 +570,15 @@ export const TacticalBoard: React.FC = () => {
                 const row = zid % 3;
                 const pct = Number(val?.pct ?? 0);
                 if (pct <= 0) return null;
-                const a = teamXY((col * 105) / 6, (row * 68) / 3);
-                const b = teamXY(((col + 1) * 105) / 6, ((row + 1) * 68) / 3);
+                const a = teamXY(selectedTeam, (col * 105) / 6, (row * 68) / 3);
+                const b = teamXY(selectedTeam, ((col + 1) * 105) / 6, ((row + 1) * 68) / 3);
                 return (
                   <Group key={zidStr}>
-                    <Rect
-                      x={Math.min(a.x, b.x)}
-                      y={Math.min(a.y, b.y)}
-                      width={Math.abs(b.x - a.x)}
-                      height={Math.abs(b.y - a.y)}
-                      fill={overlays.ball_heatmap_in ? tokens.home : tokens.away}
-                      opacity={Math.min(0.5, (pct / 35) * 0.5)}
-                    />
-                    <Text
-                      x={Math.min(a.x, b.x)}
-                      y={(a.y + b.y) / 2 - 6}
-                      width={Math.abs(b.x - a.x)}
-                      align="center"
-                      text={`${Math.round(pct)}%`}
-                      fill="rgba(255,255,255,0.8)"
-                      fontSize={11}
-                      fontFamily={tokens.font}
-                    />
+                    <Rect x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(b.x - a.x)} height={Math.abs(b.y - a.y)} fill={overlays.ball_heatmap_in ? tokens.home : tokens.away} opacity={Math.min(0.5, (pct / 35) * 0.5)} />
+                    <Text x={Math.min(a.x, b.x)} y={(a.y + b.y) / 2 - 6} width={Math.abs(b.x - a.x)} align="center" text={`${Math.round(pct)}%`} fill="rgba(255,255,255,0.8)" fontSize={11} fontFamily={tokens.font} />
                   </Group>
                 );
               })}
-
             {markings.map((m, i) => (
               <Line key={i} points={pts(m)} stroke={LINE} strokeWidth={1.4} lineJoin="round" />
             ))}
@@ -467,160 +591,145 @@ export const TacticalBoard: React.FC = () => {
                 </>
               );
             })()}
-
-            {orientation === 'landscape' ? (
+            <Text
+              x={box.x}
+              y={box.y + box.h + (orientation === 'landscape' ? 14 : 18)}
+              width={box.w}
+              align="center"
+              text={orientation === 'landscape' ? `${TEAM_NAME[selectedTeam]} 공격 방향 →` : `↑ ${TEAM_NAME[selectedTeam]} 공격 방향`}
+              fill={tokens.muted}
+              fontSize={12}
+              fontFamily={tokens.font}
+            />
+            {live && frame?.phase && frame.phase !== 'dead_ball' && (
               <Text
                 x={box.x}
-                y={box.y + box.h + 14}
+                y={orientation === 'landscape' ? 12 : box.y - 30}
                 width={box.w}
                 align="center"
-                text="홈 공격 방향 →"
-                fill={tokens.muted}
-                fontSize={12}
-                fontFamily={tokens.font}
-              />
-            ) : (
-              <Text
-                x={box.x}
-                y={box.y + box.h + 18}
-                width={box.w}
-                align="center"
-                text="↑ 홈 공격 방향"
-                fill={tokens.muted}
+                text={`${TEAM_NAME[selectedTeam]} ${PHASE_LABEL_KO[frame.phase as Exclude<Phase, 'dead_ball'>]}`}
+                fill={tokens.ink2}
                 fontSize={12}
                 fontFamily={tokens.font}
               />
             )}
 
-            {(overlays.avg_formation_in || overlays.avg_formation_out) &&
-              (teamMetrics?.roles ?? []).map((role: any) => {
-                const pt = overlays.avg_formation_in ? role.in_poss : role.out_poss;
-                if (!pt) return null;
-                const bp = teamXY(pt.x, pt.y);
+            {overlays.line_gaps &&
+              teamMetrics?.spacing?.[boardStructure === 'attack' ? 'in_possession' : 'out_of_possession']?.defensive_line_height_m != null &&
+              (() => {
+                const sp = teamMetrics.spacing[boardStructure === 'attack' ? 'in_possession' : 'out_of_possession'];
+                const dh = sp.defensive_line_height_m;
+                const g = sp.line_1_to_2_gap_m ?? 0;
+                const a0 = P(dh, 0);
+                const a1 = P(dh, 68);
+                const pDef = P(dh, 6);
+                const pMid = P(dh + g, 6);
                 return (
-                  <Group key={`avg-${role.slot}`}>
-                    <Circle x={bp.x} y={bp.y} radius={12} stroke={teamColor} strokeWidth={1.5} dash={[4, 3]} opacity={0.85} />
-                    <Text x={bp.x - 16} y={bp.y + 14} width={32} align="center" text={role.position} fill="rgba(255,255,255,0.85)" fontSize={10} fontFamily={tokens.font} />
+                  <Group>
+                    <Line points={[a0.x, a0.y, a1.x, a1.y]} stroke={teamColor} strokeWidth={1} dash={[6, 4]} opacity={0.8} />
+                    {g > 0 && (
+                      <>
+                        <Arrow points={[pDef.x, pDef.y, pMid.x, pMid.y]} stroke={teamColor} fill={teamColor} pointerLength={5} pointerWidth={5} strokeWidth={1.2} />
+                        <Text x={(pDef.x + pMid.x) / 2 + 6} y={(pDef.y + pMid.y) / 2 - 14} text={`${g.toFixed(1)}m`} fill="rgba(255,255,255,0.9)" fontSize={11} fontFamily={tokens.font} />
+                      </>
+                    )}
                   </Group>
                 );
-              })}
+              })()}
 
-            {overlays.line_gaps && teamMetrics?.spacing?.in_possession?.defensive_line_height_m != null && (() => {
-              const dh = teamMetrics.spacing.in_possession.defensive_line_height_m;
-              const g23 = teamMetrics.spacing.in_possession.line_2_to_3_gap_m ?? 0;
-              const a0 = teamXY(dh, 0);
-              const a1 = teamXY(dh, 68);
-              const pDef = teamXY(dh, 8);
-              const pMid = teamXY(dh + g23, 8);
-              return (
-                <Group>
-                  <Line points={[a0.x, a0.y, a1.x, a1.y]} stroke={teamColor} strokeWidth={1} dash={[6, 4]} opacity={0.8} />
-                  {g23 > 0 && (
-                    <>
-                      <Arrow points={[pDef.x, pDef.y, pMid.x, pMid.y]} stroke={teamColor} fill={teamColor} pointerLength={5} pointerWidth={5} strokeWidth={1.2} />
-                      <Text
-                        x={(pDef.x + pMid.x) / 2 + 6}
-                        y={(pDef.y + pMid.y) / 2 - 14}
-                        text={`${g23.toFixed(1)}m`}
-                        fill="rgba(255,255,255,0.9)"
-                        fontSize={11}
-                        fontFamily={tokens.font}
-                      />
-                    </>
-                  )}
-                </Group>
-              );
-            })()}
-
-            {ball && (
-              <Group>
-                {overlays.trails &&
-                  ball.trail.map((pt, i) => {
-                    if (i === 0) return null;
-                    const a = P(ball.trail[i - 1].x, ball.trail[i - 1].y, flipHomeRtl);
-                    const b = P(pt.x, pt.y, flipHomeRtl);
-                    return <Line key={`bt-${i}`} points={[a.x, a.y, b.x, b.y]} stroke="#ffffff" strokeWidth={1.5} opacity={(i / ball.trail.length) * 0.6} />;
-                  })}
-                {(() => {
-                  const bp = P(ball.x, ball.y, flipHomeRtl);
-                  return <Circle x={bp.x} y={bp.y} radius={5} fill="#ffffff" stroke="#0b1510" strokeWidth={1.5} />;
-                })()}
-              </Group>
+            {live &&
+              passes
+                .filter((p) => p.t_release <= currentTime)
+                .map((p, i) => {
+                  const done = p.t_receive <= currentTime;
+                  const a = R(p.x0, p.y0);
+                  let b = R(p.x1, p.y1);
+                  if (!done) {
+                    const u = (currentTime - p.t_release) / Math.max(0.05, p.t_receive - p.t_release);
+                    b = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+                  }
+                  const age = currentTime - p.t_receive;
+                  const op = boardMode === 'sequence' ? Math.max(0.35, 0.9 - Math.max(0, age) * 0.06) : Math.max(0, 0.9 - Math.max(0, age) * 0.22);
+                  if (op <= 0) return null;
+                  return (
+                    <Arrow
+                      key={`pass-${i}`}
+                      points={[a.x, a.y, b.x, b.y]}
+                      stroke={colorOf(p.team)}
+                      fill={colorOf(p.team)}
+                      strokeWidth={1.6}
+                      dash={[3, 4]}
+                      pointerLength={done ? 6 : 0}
+                      pointerWidth={done ? 6 : 0}
+                      opacity={op}
+                    />
+                  );
+                })}
+            {live && frame && frame.trail.length > 1 && (
+              <Line
+                points={frame.trail.flatMap(([x, y]) => {
+                  const p = R(x, y);
+                  return [p.x, p.y];
+                })}
+                stroke="#ffffff"
+                strokeWidth={1.4}
+                opacity={0.35}
+                lineCap="round"
+                lineJoin="round"
+              />
             )}
+          </Layer>
 
-            {players.map((p) => {
-              if (p.ghost && !overlays.visibility) return null;
-              const bp = P(p.x, p.y, flipHomeRtl);
-              const isHome = p.team === 'home';
-              const col = isHome ? tokens.home : tokens.away;
-              const r = orientation === 'landscape' ? 12.5 : 10.5;
-              const meta = playerMetaByTrack.get(p.key);
-              const slotPos = slotPosByTeam[p.team as 'home' | 'away']?.get(p.role_slot);
-              const posAbbr = meta?.primary_position ?? slotPos ?? (p.cls === 'goalkeeper' ? 'GK' : '');
-
-              let labelText = '';
-              if (labelMode === 'number') labelText = p.jersey_num > 0 ? String(p.jersey_num) : posAbbr;
-              else if (labelMode === 'position') labelText = posAbbr || (p.jersey_num > 0 ? String(p.jersey_num) : '');
-              else labelText = meta?.name || (p.jersey_num > 0 ? `${p.jersey_num}` : '');
-              const fontSize = (labelText.length > 2 ? 8.5 : 11) * (r / 12.5);
-
-              return (
-                <Group
-                  key={p.key}
-                  x={bp.x}
-                  y={bp.y}
-                  opacity={p.alpha}
-                  onClick={(e) => {
-                    e.cancelBubble = true;
-                    const stagePos = e.target.getStage()?.getPointerPosition() ?? { x: bp.x, y: bp.y };
-                    if (posAbbr) {
-                      setPopover({
-                        x: stagePos.x,
-                        y: stagePos.y,
-                        position: posAbbr,
-                        shares: meta?.position_shares,
-                        label: meta?.name || (p.jersey_num > 0 ? `등번호 ${p.jersey_num}` : `추적 번호 ${p.track_id}`),
-                      });
-                    }
-                  }}
-                >
-                  {p.ghost ? (
-                    <Circle radius={r} stroke={col} strokeWidth={1.5} dash={[4, 3]} />
-                  ) : (
-                    <>
-                      <Circle
-                        radius={r}
-                        fill={col}
-                        stroke={p.cls === 'goalkeeper' ? '#ffffff' : 'rgba(0,0,0,0.35)'}
-                        strokeWidth={p.cls === 'goalkeeper' ? 2 : 1}
-                      />
-                      <Text
-                        x={-r - 4}
-                        y={-fontSize / 2 + 0.5}
-                        width={(r + 4) * 2}
-                        align="center"
-                        text={labelText}
-                        fill={tokens.board.markerText}
-                        fontSize={fontSize}
-                        fontStyle="600"
-                        fontFamily={tokens.font}
-                      />
-                      {overlays.position_labels && labelMode !== 'position' && posAbbr && labelText !== posAbbr && (
-                        <Text x={-20} y={r + 3} width={40} align="center" text={posAbbr} fill="rgba(255,255,255,0.85)" fontSize={10.5} fontFamily={tokens.font} />
-                      )}
-                    </>
-                  )}
-                </Group>
-              );
-            })}
+          <Layer>
+            {!live && (
+              <>
+                {overlays.opponent &&
+                  (oppShape?.players ?? []).map((p: any) => {
+                    const b = teamXY(opp, p.x, p.y);
+                    return marker({ key: p.key, side: opp, x: b.x, y: b.y, isGk: p.is_gk, dim: true });
+                  })}
+                {(ourShape?.players ?? []).map((p: any) => {
+                  const b = teamXY(selectedTeam, p.x, p.y);
+                  return marker({ key: p.key, side: selectedTeam, x: b.x, y: b.y, isGk: p.is_gk });
+                })}
+              </>
+            )}
+            {live &&
+              frame?.players.map(({ s, p }) => {
+                if (p.ghost && !overlays.visibility) return null;
+                const b = R(p.x, p.y);
+                return marker({
+                  key: s.key,
+                  side: s.team as Side,
+                  x: b.x,
+                  y: b.y,
+                  isGk: s.cls === 'goalkeeper',
+                  ghost: p.ghost,
+                  alpha: p.alpha,
+                  roleSlot: s.role_slot,
+                  jersey: s.jersey_num,
+                  trackId: s.track_id,
+                  carrier: frame.carrier === s.key,
+                  dim: s.team !== selectedTeam,
+                });
+              })}
+            {live &&
+              frame?.ball &&
+              (() => {
+                const b = R(frame.ball.x, frame.ball.y);
+                return <Circle x={b.x} y={b.y} radius={5} fill="#ffffff" stroke="#0b1510" strokeWidth={1.5} listening={false} />;
+              })()}
           </Layer>
         </Stage>
 
+        {!live && ourShape && (
+          <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/55 px-2 py-1 text-[12px] text-ink-2 tabular-nums">
+            {ourShape.fallback ? '안정 구간이 짧아 가장 정돈된 장면 30%로 계산' : `정돈된 장면 ${ourShape.seconds_used ?? '–'}초 기준`}
+          </div>
+        )}
+
         {popover && (
-          <div
-            style={{ left: Math.min(popover.x + 12, W * scale - 200), top: Math.max(12, popover.y - 16) }}
-            className="absolute z-50 w-48 rounded-lg border border-line bg-raised px-3 py-2 text-[13px] shadow-lg"
-          >
+          <div style={{ left: Math.min(popover.x + 12, W * scale - 200), top: Math.max(12, popover.y - 16) }} className="absolute z-50 w-48 rounded-lg border border-line bg-raised px-3 py-2 text-[13px] shadow-lg">
             <div className="flex items-center justify-between gap-3">
               <span className="font-semibold text-ink">{popover.position}</span>
               <button type="button" aria-label="닫기" onClick={() => setPopover(null)} className="icon-btn -mr-1">

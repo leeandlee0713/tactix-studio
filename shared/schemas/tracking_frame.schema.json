@@ -35,7 +35,8 @@
         "homography_quality": { "type": "number", "minimum": 0, "maximum": 1 },
         "H": { "type": "array", "items": { "type": "number" }, "minItems": 9, "maxItems": 9 },
         "visible_home": { "type": "integer", "minimum": 0 },
-        "visible_away": { "type": "integer", "minimum": 0 }
+        "visible_away": { "type": "integer", "minimum": 0 },
+        "is_tactical_shot": { "type": "boolean", "description": "v2.1: wide tactical camera shot (positions trusted)" }
       }
     }
   }

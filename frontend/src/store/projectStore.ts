@@ -2,19 +2,22 @@ import { create } from 'zustand';
 import { getSavedBackendUrl, saveBackendUrl } from '../api/client';
 import { computeTacticalMetrics } from '../engine/analytics';
 import { type FrameMetaRow, type KeyframeCalib, reprojectTracksWithKeyframes } from '../engine/homography';
-import { type FormationName, generateSyntheticMatch } from '../engine/synthetic';
+import { generateLiveMatch } from '../engine/liveDemo';
+import type { Sequence } from '../engine/phases';
+import { type FormationName } from '../engine/synthetic';
 
 export type LabelMode = 'number' | 'position' | 'name';
 
 export type BoardOverlay =
-  | 'avg_formation_in'
-  | 'avg_formation_out'
-  | 'position_labels'
   | 'line_gaps'
   | 'ball_heatmap_in'
   | 'ball_heatmap_out'
   | 'trails'
-  | 'visibility';
+  | 'visibility'
+  | 'opponent';
+
+/** base: settled formation (first screen) · live: whole clip · sequence: one labelled sequence on loop */
+export type BoardMode = 'base' | 'live' | 'sequence';
 
 export interface TrackRow {
   t: number;
@@ -62,6 +65,18 @@ interface ProjectStore {
   overlays: Record<BoardOverlay, boolean>;
   selectedTeam: 'home' | 'away';
   boardOrientation: 'landscape' | 'portrait';
+  boardMode: BoardMode;
+  boardStructure: 'attack' | 'defense';
+  activeSequence: Sequence | null;
+  /** Shown when two shirt colours are known but the user has not said which one is 'our team'. */
+  teamPrompt: { source: 'server' | 'browser'; teams: Array<{ key: string; hex: string; share?: number; thumbs?: string[] }> } | null;
+  setTeamPrompt: (p: ProjectStore['teamPrompt']) => void;
+  setBoardStructure: (s: 'attack' | 'defense') => void;
+  playSequence: (seq: Sequence) => void;
+  showBaseFormation: () => void;
+  goLive: () => void;
+  /** Browser analysis: make the other shirt colour 'our team' (home). */
+  swapTeamsLocal: () => void;
   /** How trustworthy the last browser video analysis is (null for demos and server jobs). */
   analysisSummary: { usableRatio: number; touchlineRatio: number; rig: { camX: number; dist: number; height: number } } | null;
 
@@ -77,7 +92,7 @@ interface ProjectStore {
   setBackendUrl: (url: string) => void;
   setLocalVideoUrl: (url: string | null) => void;
   setJobLoaded: (jobId: string | null, metrics: any, projectState: any, tracks: TrackRow[], framesMeta?: FrameMetaRow[]) => void;
-  loadDemoLocal: (formation?: FormationName, durationSec?: number) => { metrics: any; projectState: any };
+  loadDemoLocal: (formation?: FormationName) => { metrics: any; projectState: any };
   recalculateLocal: (patch?: Record<string, any>) => any;
   reprojectLocal: (kf: KeyframeCalib) => any;
   setJobStatus: (status: any) => void;
@@ -115,23 +130,57 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   freezeFrame: false,
   labelMode: 'number',
   overlays: {
-    avg_formation_in: false,
-    avg_formation_out: false,
-    position_labels: true,
-    line_gaps: true,
+    line_gaps: false,
     ball_heatmap_in: false,
     ball_heatmap_out: false,
     trails: true,
     visibility: true,
+    opponent: true,
   },
   selectedTeam: 'home',
   boardOrientation: (() => {
     try {
-      return (localStorage.getItem('tactix_board_orientation') as 'landscape' | 'portrait') || 'landscape';
+      return (localStorage.getItem('tactix_board_orientation') as 'landscape' | 'portrait') || 'portrait';
     } catch {
-      return 'landscape';
+      return 'portrait';
     }
   })(),
+  boardMode: 'base',
+  boardStructure: 'attack',
+  activeSequence: null,
+  teamPrompt: null,
+  setTeamPrompt: (teamPrompt) => set({ teamPrompt }),
+  setBoardStructure: (boardStructure) => set({ boardStructure, boardMode: 'base', activeSequence: null, loopRange: null, playing: false }),
+  playSequence: (seq) =>
+    set({
+      boardMode: 'sequence',
+      activeSequence: seq,
+      loopRange: [seq.t_start, seq.t_end],
+      currentTime: seq.t_start,
+      playing: true,
+      freezeFrame: false,
+    }),
+  showBaseFormation: () => set({ boardMode: 'base', activeSequence: null, loopRange: null, playing: false }),
+  goLive: () => set((s) => (s.boardMode === 'base' ? { boardMode: 'live' } : {})),
+  swapTeamsLocal: () => {
+    const { tracks, framesMeta, projectState } = get();
+    if (!projectState) return;
+    const swapped = tracks.map((r) => (r.team === 'home' ? { ...r, team: 'away' as const } : r.team === 'away' ? { ...r, team: 'home' as const } : r));
+    const frames = framesMeta.map((f) => ({ ...f, visible_home: f.visible_away, visible_away: f.visible_home }));
+    const flip = (d: string) => (d === 'rtl' ? 'ltr' : 'rtl');
+    const ts = projectState.team_setup ?? {};
+    const colors = ts.colors ?? {};
+    const nextState = {
+      ...projectState,
+      periods: (projectState.periods ?? []).map((p: any) => ({ ...p, home_attack_direction: flip(p.home_attack_direction ?? 'ltr') })),
+      roster: (projectState.roster ?? []).map((r: any) => ({ ...r, team: r.team === 'home' ? 'away' : r.team === 'away' ? 'home' : r.team })),
+      teams: { home: projectState.teams?.away ?? {}, away: projectState.teams?.home ?? {} },
+      team_setup: { ...ts, home_key: ts.home_key === 'team_b' ? 'team_a' : 'team_b', colors: { ...colors, home: colors.away, away: colors.home } },
+    };
+    const { metrics, enrichedTracks } = computeTacticalMetrics(swapped, frames, nextState);
+    persistLocalState(nextState);
+    set({ projectState: nextState, metrics, tracks: enrichedTracks, framesMeta: frames });
+  },
   analysisSummary: null,
   calibPoints: [],
   calibPicking: null,
@@ -179,20 +228,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       currentTime: metrics?.segment?.start_sec ?? 0,
       duration: Math.max(1, dur),
       playing: false,
+      boardMode: 'base',
+      activeSequence: null,
+      loopRange: null,
     });
   },
 
-  loadDemoLocal: (formation = '4-4-2', durationSec = 30) => {
-    const match = generateSyntheticMatch({
-      formation,
-      durationSec,
-      fps: 10,
-      occlusionRatio: 0.12,
-      noiseM: 0.7,
-      seed: 42,
-    });
+  loadDemoLocal: (formation = '4-4-2') => {
+    const match = generateLiveMatch({ formation });
+    const durationSec = match.durationSec;
     const projectState: any = {
-      schema_version: '2.0.0',
+      schema_version: '2.1.0',
       project_id: `demo-${formation}-${Date.now()}`,
       source: {
         type: 'dataset',
@@ -202,9 +248,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         fingerprint: { duration_sec: durationSec, fps: 10, width: 1920, height: 1080, sha256: null },
       },
       pitch: { length_m: 105.0, width_m: 68.0 },
-      periods: match.groundTruth.periods,
+      periods: match.periods,
       calibration: { keyframes: [] },
-      teams: { home: { name: 'Home', color: '#22e1ff' }, away: { name: 'Away', color: '#ff5d8f' } },
+      teams: { home: { name: '우리팀', color: '#22e1ff' }, away: { name: '상대팀', color: '#ff5d8f' } },
       roster: [],
       id_merges: [],
       telestration_layers: [],
@@ -238,6 +284,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       currentTime: 0,
       duration: durationSec,
       playing: false,
+      boardMode: 'base',
+      activeSequence: null,
+      loopRange: null,
     });
     return { metrics, projectState };
   },
@@ -347,20 +396,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (datasetName?.startsWith('demo-') && !get().tracks.length) {
       const form = datasetName.replace('demo-', '') as FormationName;
       if (['4-4-2', '4-3-3', '4-2-3-1', '3-5-2'].includes(form)) {
-        const match = generateSyntheticMatch({
-          formation: form,
-          durationSec: parsed?.source?.fingerprint?.duration_sec ?? 30,
-          fps: 10,
-          occlusionRatio: 0.12,
-          noiseM: 0.7,
-          seed: 42,
-        });
+        const match = generateLiveMatch({ formation: form });
         const { metrics, enrichedTracks } = computeTacticalMetrics(match.tracks, match.frames, parsed);
         set({
           projectState: parsed,
           tracks: enrichedTracks,
           framesMeta: match.frames,
           metrics,
+          duration: match.durationSec,
           playbackRate: parsed?.ui?.playback_rate ?? 1.0,
           labelMode: parsed?.ui?.label_mode ?? 'number',
         });

@@ -2,9 +2,11 @@ import { FolderOpen, Save, Settings, Upload, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { api } from './api/client';
 import { CalibrationTool } from './components/CalibrationTool';
+import { InsightsPanel } from './components/InsightsPanel';
 import { MetricsPanel } from './components/MetricsPanel';
 import { RosterEditor } from './components/RosterEditor';
 import { TacticalBoard } from './components/TacticalBoard';
+import { TeamSetupModal } from './components/TeamSetupModal';
 import { TimelineEditor } from './components/TimelineEditor';
 import { VideoWorkspace } from './components/VideoWorkspace';
 import { analyzeVideoInBrowser } from './engine/browserVision';
@@ -19,8 +21,9 @@ const STAGE_LABEL: Record<string, string> = {
   detection: '장면 읽는 중',
   tracking: '선수 따라가는 중',
   camera: '카메라 움직임 맞추는 중',
+  teams_ready: '선수 따라가는 중',
   analytics: '지표 계산 중',
-  needs_calibration: '위치 맞추기 필요',
+  needs_calibration: '경기장 좌표 보정 필요',
   error: '오류',
   cancelled: '취소됨',
 };
@@ -39,14 +42,16 @@ export const App: React.FC = () => {
     setAnalysisSummary,
     serializeProjectState,
     restoreProjectState,
+    setTeamPrompt,
   } = useProjectStore();
 
   const [ytUrl, setYtUrl] = useState('');
   const [ytStart, setYtStart] = useState(0);
   const [ytEnd, setYtEnd] = useState(300);
-  const [demoForm, setDemoForm] = useState<FormationName>('4-4-2');
+  const [serverDown, setServerDown] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone?: 'warn' | 'error' } | null>(null);
   const [activeTab, setActiveTab] = useState<'roster' | 'calibration'>('roster');
+  const [mainTab, setMainTab] = useState<'metrics' | 'insights'>('metrics');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backendDraft, setBackendDraft] = useState(backendUrl);
   const [connTestMsg, setConnTestMsg] = useState<string | null>(null);
@@ -67,8 +72,46 @@ export const App: React.FC = () => {
     } catch {
       // ignore invalid storage
     }
-    loadDemoLocal('4-4-2', 30);
+    loadDemoLocal('4-4-2');
   }, [projectState, restoreProjectState, loadDemoLocal]);
+
+  // The server badge only appears when something is wrong
+  useEffect(() => {
+    if (!backendUrl) {
+      setServerDown(false);
+      return;
+    }
+    let alive = true;
+    const check = async () => {
+      try {
+        await api.health();
+        if (alive) setServerDown(false);
+      } catch {
+        if (alive) setServerDown(true);
+      }
+    };
+    check();
+    const timer = window.setInterval(check, 15000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [backendUrl]);
+
+  /** Ask which shirt colour is our team, once, as soon as the server knows the two colours. */
+  const askedTeamsRef = React.useRef<string | null>(null);
+  const askTeamsFromServer = async (jid: string) => {
+    if (askedTeamsRef.current === jid) return;
+    try {
+      const pv = await api.previewTeams(jid);
+      if (pv.ready && !pv.confirmed && pv.teams.length === 2) {
+        askedTeamsRef.current = jid;
+        setTeamPrompt({ source: 'server', teams: pv.teams });
+      }
+    } catch {
+      // older server without the endpoint
+    }
+  };
 
   // Server job: WebSocket updates with HTTP polling as a fallback
   useEffect(() => {
@@ -80,9 +123,10 @@ export const App: React.FC = () => {
       const tr = await api.getTracks(jobId);
       setJobLoaded(jobId, res.metrics, res.project_state, tr.tracks);
       setJobStatus(res.job);
+      if (res.project_state?.team_setup && !res.project_state.team_setup.confirmed) askTeamsFromServer(jobId);
       if (stage === 'needs_calibration') {
         setActiveTab('calibration');
-        setNotice({ text: '분석은 끝났지만 경기장 선이 잘 안 보이는 구간이 있어요. 위치 맞추기에서 4곳을 찍으면 정확해져요.', tone: 'warn' });
+        setNotice({ text: '분석은 끝났지만 경기장 선이 잘 안 보이는 구간이 있어요. 경기장 좌표 보정 (화면 맞춤) 탭에서 4곳을 찍으면 정확해져요.', tone: 'warn' });
       } else {
         setNotice({ text: '영상 분석이 끝났어요' });
       }
@@ -95,6 +139,7 @@ export const App: React.FC = () => {
       ws.onmessage = async (ev) => {
         const msg = JSON.parse(ev.data);
         setJobStatus(msg);
+        if (msg.stage === 'teams_ready') askTeamsFromServer(jobId);
         if (msg.stage === 'done' || msg.stage === 'needs_calibration') await onFinished(msg.stage);
       };
     } catch {
@@ -105,6 +150,7 @@ export const App: React.FC = () => {
       try {
         const st = await api.getJob(jobId);
         setJobStatus(st);
+        if (st.stage === 'teams_ready') askTeamsFromServer(jobId);
         if (st.stage === 'done' || st.stage === 'needs_calibration') {
           window.clearInterval(timer);
           await onFinished(st.stage);
@@ -124,11 +170,11 @@ export const App: React.FC = () => {
     };
   }, [backendUrl, jobId, jobStatus?.stage, setJobLoaded, setJobStatus]);
 
-  const handleLoadDemo = async () => {
+  const handleLoadDemo = async (demoForm: FormationName) => {
     if (backendUrl) {
       setNotice({ text: '분석 서버에서 예시 경기를 불러오는 중' });
       try {
-        const res = await api.loadDemo(demoForm, 30);
+        const res = await api.loadDemo(demoForm, 60);
         const full = await api.getResult(res.job_id);
         const tr = await api.getTracks(res.job_id);
         setJobLoaded(res.job_id, full.metrics, full.project_state, tr.tracks);
@@ -139,9 +185,9 @@ export const App: React.FC = () => {
         setNotice({ text: `분석 서버에 연결하지 못해 이 브라우저에서 불러왔어요 (${err.message})`, tone: 'warn' });
       }
     }
-    loadDemoLocal(demoForm, 30);
+    loadDemoLocal(demoForm);
     setAnalysisSummary(null);
-    if (!backendUrl) setNotice({ text: `예시 경기 ${demoForm}를 불러왔어요. 실제 영상이 아닌 연습용 움직임이에요.` });
+    if (!backendUrl) setNotice({ text: `샘플 경기(우리팀 ${demoForm})를 불러왔어요. 실제 영상이 아닌 연습용 움직임이에요.` });
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,6 +214,16 @@ export const App: React.FC = () => {
       setLocalVideoUrl(res.videoUrl);
       setJobLoaded(null, res.metrics, res.projectState, res.tracks, res.frames);
       setAnalysisSummary(res.summary);
+      const pal = res.projectState?.team_setup?.palette;
+      if (pal?.team_a && pal?.team_b) {
+        setTeamPrompt({
+          source: 'browser',
+          teams: [
+            { key: 'team_a', hex: pal.team_a.hex, share: pal.team_a.share },
+            { key: 'team_b', hex: pal.team_b.hex, share: pal.team_b.share },
+          ],
+        });
+      }
       const { usableRatio, touchlineRatio } = res.summary;
       if (usableRatio < 0.4) {
         setNotice({
@@ -177,7 +233,7 @@ export const App: React.FC = () => {
       } else if (touchlineRatio < 0.5) {
         setActiveTab('calibration');
         setNotice({
-          text: '경기장 먼 쪽 터치라인이 화면에 잘 안 보여 위치가 어긋날 수 있어요. 위치 맞추기에서 4곳을 찍어 주세요.',
+          text: '경기장 먼 쪽 터치라인이 화면에 잘 안 보여 위치가 어긋날 수 있어요. 경기장 좌표 보정 (화면 맞춤) 탭에서 4곳을 찍어 주세요.',
           tone: 'warn',
         });
       } else {
@@ -256,23 +312,39 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-line p-0.5">
-            <select
-              value={demoForm}
-              onChange={(e) => setDemoForm(e.target.value as FormationName)}
-              className="h-8 rounded-md bg-transparent px-2 text-[13px] text-ink-2 focus:outline-none"
-              aria-label="예시 경기 포메이션"
+          {serverDown && (
+            <button
+              type="button"
+              onClick={() => {
+                setBackendDraft(backendUrl);
+                setConnTestMsg(null);
+                setSettingsOpen(true);
+              }}
+              className="inline-flex h-8 items-center gap-2 rounded-md border border-danger/40 px-2.5 text-[12px] text-[#ff8a8e]"
+              title="분석 서버 설정 열기"
             >
-              {(['4-4-2', '4-3-3', '4-2-3-1', '3-5-2'] as FormationName[]).map((f) => (
-                <option key={f} value={f} className="bg-card">
-                  예시 {f}
-                </option>
-              ))}
-            </select>
-            <button type="button" onClick={handleLoadDemo} className="btn-ghost btn-sm">
-              불러오기
+              <span className="team-dot bg-danger" />
+              분석 서버 연결 안 됨
             </button>
-          </div>
+          )}
+          <select
+            value=""
+            onChange={(e) => {
+              const f = e.target.value as FormationName;
+              if (f) handleLoadDemo(f);
+            }}
+            className="h-8 rounded-md border border-line bg-transparent px-2 text-[13px] text-ink-2 focus:outline-none focus-visible:border-[rgba(237,237,237,0.3)]"
+            aria-label="샘플 불러오기"
+          >
+            <option value="" className="bg-card">
+              샘플 불러오기
+            </option>
+            {(['4-4-2', '4-3-3', '4-2-3-1', '3-5-2'] as FormationName[]).map((f) => (
+              <option key={f} value={f} className="bg-card">
+                샘플 경기 (우리팀 {f})
+              </option>
+            ))}
+          </select>
           <button type="button" onClick={handleExportProjectJson} disabled={!projectState} className="icon-btn" title="작업 저장 (파일로 내려받기)" aria-label="작업 저장">
             <Save size={18} strokeWidth={1.5} />
           </button>
@@ -359,6 +431,26 @@ export const App: React.FC = () => {
               </button>
             </div>
             {connTestMsg && <p className="text-[13px] text-ink-2">{connTestMsg}</p>}
+            {backendUrl && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5">
+                <span className="text-[13px] text-ink-2">유튜브 링크가 안 받아질 때</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setConnTestMsg('유튜브 추출기를 업데이트하는 중');
+                    try {
+                      const res = await api.updateYtDlp();
+                      setConnTestMsg(res.ok ? '유튜브 추출기를 최신으로 바꿨어요' : `업데이트 결과: ${res.output}`);
+                    } catch (err: any) {
+                      setConnTestMsg(`업데이트하지 못했어요 (${err.message})`);
+                    }
+                  }}
+                  className="btn-secondary btn-sm"
+                >
+                  유튜브 추출기 업데이트
+                </button>
+              </div>
+            )}
             <p className="text-[12px] leading-relaxed text-muted">
               분석 서버 켜는 법: 저장소의 <span className="font-mono">scripts\start_backend.bat</span>을 두 번 클릭하면 처음 한 번 필요한 설치까지 자동으로 하고 켜져요.
             </p>
@@ -419,19 +511,6 @@ export const App: React.FC = () => {
         <button type="button" onClick={handleYoutube} className="btn-secondary btn-sm">
           이 구간 분석
         </button>
-        {backendUrl && (
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await api.updateYtDlp();
-              setNotice({ text: res.ok ? '유튜브 내려받기 도구를 최신으로 바꿨어요' : `업데이트 결과: ${res.output}` });
-            }}
-            className="btn-ghost btn-sm"
-            title="유튜브가 바뀌어 영상을 못 받을 때 눌러 주세요"
-          >
-            유튜브 도구 업데이트
-          </button>
-        )}
       </div>
 
       {(notice || running) && (
@@ -464,19 +543,28 @@ export const App: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-6">
+        <div className="flex flex-col gap-4 lg:col-span-7">
           <VideoWorkspace />
+          <TimelineEditor />
         </div>
-        <div className="lg:col-span-6">
+        <div className="lg:col-span-5">
           <TacticalBoard />
         </div>
       </div>
 
-      <TimelineEditor />
+      <TeamSetupModal />
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          <MetricsPanel />
+        <div className="flex flex-col gap-3 lg:col-span-7">
+          <div className="seg self-start" role="tablist" aria-label="분석 보기">
+            <button type="button" role="tab" aria-selected={mainTab === 'metrics'} aria-pressed={mainTab === 'metrics'} onClick={() => setMainTab('metrics')} className="seg-btn">
+              지표
+            </button>
+            <button type="button" role="tab" aria-selected={mainTab === 'insights'} aria-pressed={mainTab === 'insights'} onClick={() => setMainTab('insights')} className="seg-btn">
+              분석 인사이트
+            </button>
+          </div>
+          {mainTab === 'metrics' ? <MetricsPanel /> : <InsightsPanel />}
         </div>
         <section className="panel flex flex-col gap-4 p-4 lg:col-span-5">
           <div className="seg self-start" role="tablist">
@@ -491,7 +579,7 @@ export const App: React.FC = () => {
               onClick={() => setActiveTab('calibration')}
               className="seg-btn"
             >
-              위치 맞추기
+              경기장 좌표 보정 (화면 맞춤)
             </button>
           </div>
           {activeTab === 'roster' ? <RosterEditor /> : <CalibrationTool />}

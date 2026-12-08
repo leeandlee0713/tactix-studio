@@ -1,9 +1,15 @@
-"""Ball candidate filtering, jump rejection (>40m/s), interpolation (<=1s), airborne flag (SPEC 8.1.4)."""
+"""Ball candidate filtering, jump rejection, short-gap interpolation, airborne flag (SPEC 8.1.4) and
+re-detection around the predicted position (TactiX v3, 1-4). Defaults follow PHASE_CONFIG:
+38 m/s fastest believable ball, gaps up to 0.5 s interpolated."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
+
+from app.vision.detectors.base import Detection
 
 
 @dataclass
@@ -21,14 +27,14 @@ class BallTrackPoint:
 def clean_and_interpolate_ball(
     timestamps: list[float],
     candidates_per_frame: list[list[tuple[float, float, float, float, float, float]]],
-    max_speed_mps: float = 40.0,
-    max_interp_gap_sec: float = 1.0,
+    max_speed_mps: float = 38.0,
+    max_interp_gap_sec: float = 0.5,
 ) -> list[BallTrackPoint | None]:
     """
     `candidates_per_frame[i]` is a list of `(x_m, y_m, px_x, px_y, box_size_px, conf)`.
     1) Remove stationary false positives (appearing in >22% frames at same pixel cell, like FCY trackBall).
-    2) Reject physically impossible jumps (> 40 m/s).
-    3) Linearly interpolate gaps <= 1.0s (`interpolated=True`).
+    2) Reject physically impossible jumps (> 38 m/s, about 137 km/h).
+    3) Linearly interpolate gaps <= 0.5s (`interpolated=True`).
     4) Flag `airborne_suspected=True` when box size >= 1.5x median or trajectory bends sharply.
     """
     n = len(timestamps)
@@ -126,3 +132,72 @@ def clean_and_interpolate_ball(
                 p1.airborne_suspected = True
 
     return out
+
+
+class BallROIPredictor:
+    """Constant-velocity prediction of the ball in pixels, and a second look around that spot.
+
+    A far ball is a few pixels wide and the frame-wide detector often misses it. When it does, crop a
+    window at full resolution around where the ball should be and look for a small, round, bright
+    blob with turf around it.
+    """
+
+    def __init__(self, max_age_sec: float = 0.5, roi_px: int = 96) -> None:
+        self.max_age = max_age_sec
+        self.roi = roi_px
+        self.hist: deque[tuple[float, float, float]] = deque(maxlen=3)
+
+    def reset(self) -> None:
+        self.hist.clear()
+
+    def predict(self, t: float) -> tuple[float, float] | None:
+        if not self.hist or t - self.hist[-1][0] > self.max_age:
+            return None
+        if len(self.hist) == 1:
+            return self.hist[-1][1], self.hist[-1][2]
+        (t0, u0, v0), (t1, u1, v1) = self.hist[-2], self.hist[-1]
+        dt = max(1e-3, t1 - t0)
+        return u1 + (u1 - u0) / dt * (t - t1), v1 + (v1 - v0) / dt * (t - t1)
+
+    def update(self, t: float, cands: list[tuple[float, float, float]]) -> None:
+        """cands: (u, v, conf). Keeps the one nearest the prediction (or the most confident)."""
+        if not cands:
+            return
+        p = self.predict(t)
+        if p is not None:
+            best = min(cands, key=lambda c: (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2)
+        else:
+            best = max(cands, key=lambda c: c[2])
+        self.hist.append((t, best[0], best[1]))
+
+    def redetect(self, bgr: np.ndarray, t: float) -> Detection | None:
+        p = self.predict(t)
+        if p is None:
+            return None
+        h, w = bgr.shape[:2]
+        r = self.roi // 2
+        x0, y0 = int(max(0, p[0] - r)), int(max(0, p[1] - r))
+        x1, y1 = int(min(w, p[0] + r)), int(min(h, p[1] + r))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return None
+        crop = bgr[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        white = cv2.inRange(hsv, np.array([0, 0, 170]), np.array([180, 70, 255]))
+        green = cv2.inRange(hsv, np.array([28, 40, 30]), np.array([92, 255, 255]))
+        n, _, stats, cent = cv2.connectedComponentsWithStats(white, connectivity=8)
+        best, best_d = None, float("inf")
+        for i in range(1, n):
+            bx, by, bw, bh, area = stats[i]
+            if not (2 <= bw <= 16 and 2 <= bh <= 16 and 0.5 <= bh / max(1, bw) <= 2.0 and area >= 3):
+                continue
+            ring = green[max(0, by - 3) : by + bh + 3, max(0, bx - 3) : bx + bw + 3]
+            if ring.size == 0 or (ring > 0).mean() < 0.35:
+                continue
+            cu, cv = cent[i][0] + x0, cent[i][1] + y0
+            d = (cu - p[0]) ** 2 + (cv - p[1]) ** 2
+            if d < best_d:
+                best, best_d = (int(bx) + x0, int(by) + y0, int(bw), int(bh)), d
+        if best is None:
+            return None
+        bx, by, bw, bh = best
+        return Detection(float(bx), float(by), float(bx + bw), float(by + bh), 0.45, "ball")

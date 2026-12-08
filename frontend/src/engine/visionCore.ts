@@ -893,6 +893,16 @@ function colourFeature(rgb: Rgb): Rgb {
   return [(rgb[0] / s) * 300, (rgb[1] / s) * 300, Math.sqrt(s) * 4];
 }
 
+/** Inverse of colourFeature, for showing a cluster centre as a shirt colour. */
+function featureToHex(f: Rgb): string {
+  const sum = (f[2] / 4) ** 2;
+  const r = (f[0] / 300) * sum;
+  const g = (f[1] / 300) * sum;
+  const b = Math.max(0, sum - r - g - 1);
+  const h = (v: number) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0');
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
 interface Det {
   x: number;
   y: number;
@@ -920,6 +930,8 @@ export interface ClipResult {
   touchlineRatio: number;
   /** Estimated camera position. */
   rig: CameraRig;
+  /** The two shirt colours (home = the team defending the left goal), for the "which is our team" question. */
+  teamColors: { home: { hex: string; share: number }; away: { hex: string; share: number } };
 }
 
 export function buildClip(
@@ -1049,6 +1061,11 @@ export function buildClip(
     }
   }
   const homeCluster = n0 && n1 && sumX1 / n1 < sumX0 / n0 ? 1 : 0;
+  const clusterIdx = [teamA, teamB];
+  const teamColors = {
+    home: { hex: featureToHex(centers[clusterIdx[homeCluster]]), share: sizes[clusterIdx[homeCluster]] / total },
+    away: { hex: featureToHex(centers[clusterIdx[1 - homeCluster]]), share: sizes[clusterIdx[1 - homeCluster]] / total },
+  };
 
   const sampleDt = obs.length > 1 ? (obs[obs.length - 1].t - obs[0].t) / (obs.length - 1) : 0.2;
   const minRows = Math.max(3, Math.round(1.0 / Math.max(0.05, sampleDt)));
@@ -1186,5 +1203,6 @@ export function buildClip(
     usableRatio: obs.length ? usable / obs.length : 0,
     touchlineRatio: usable ? fromLine / usable : 0,
     rig,
+    teamColors,
   };
 }

@@ -5,6 +5,8 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   server: {
+    // shared/phase_config.json lives one level up, next to the backend
+    fs: { allow: ['..'] },
     host: '127.0.0.1',
     port: 5173,
     proxy: {

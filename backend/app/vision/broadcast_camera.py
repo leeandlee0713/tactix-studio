@@ -24,8 +24,11 @@ import numpy as np
 
 from app.config import PITCH_L, PITCH_W
 
+TACTICAL_MIN_GRASS = 0.35  # wide tactical shot: at least this share of the picture is turf
+REPROJ_MAX_M = 1.8  # mean metres from visible markings to the drawn pitch; above = pose not trusted
+IN_PLAY_MARGIN_M = 0.5  # people further than this outside the lines are not players on the pitch
 LINE_COST_MAX = 1.4  # mean metres from visible markings to the drawn pitch, above = wrong touchline
-BODY_H = 1.65  # effective head-to-feet height seen in detector/blob boxes (m)
+BODY_H = 1.76  # height of a full-body detector box (m): ~1.8 m players, minus the hair/crown the colour mask misses
 
 
 @dataclass
@@ -350,7 +353,7 @@ class FrameObserver:
             players.append((cu, y2, 0.0 if cut_top else (y2 - y1)))
         tall = [p for p in players if p[2] / scale > ah * 0.3]
         close_up = len(players) > 0 and len(tall) >= max(1, len(players) * 0.5)
-        usable = grass_ratio >= 0.3 and not close_up
+        usable = grass_ratio >= TACTICAL_MIN_GRASS and not close_up
         obs = FrameObs(t=t, usable=usable, cut=cut, touchline=touchline if usable else None, line_pts=line_pts if usable else np.empty((0, 2)), players=players if usable else [], shift=shift)
         self.observations.append(obs)
         return obs
@@ -482,17 +485,33 @@ def estimate_rig(obs: list[FrameObs], width: int, height: int, max_frames: int =
             tot += (lc if lc is not None else 1.0) + z[3] * 2
         return tot / len(pick)
 
-    best, best_c = Rig(), float("inf")
+    # The cost is sharp in camera height, so the coarse grid can land next to the true valley: refine
+    # around the three best coarse cells, then once more around the winner.
+    scored: list[tuple[float, Rig]] = []
     for h in (10, 14, 18, 22, 27, 33, 40):
         for d in (10, 16, 22, 30, 38, 48, 60):
             rg = Rig(52.5, d, h)
-            c = cost(rg)
-            if c < best_c:
-                best, best_c = rg, c
-    coarse = best
-    for dh in (-3, -1.5, 0, 1.5, 3):
-        for dd in (-5, -2.5, 0, 2.5, 5):
-            rg = Rig(52.5, max(5.0, coarse.dist + dd), max(6.0, coarse.height + dh))
+            scored.append((cost(rg), rg))
+    scored.sort(key=lambda cr: cr[0])
+    best_c, best = scored[0]
+    seen = {(best.dist, best.height)}
+    for _, coarse in scored[:3]:
+        for dh in (-3, -1.5, 0, 1.5, 3):
+            for dd in (-5, -2.5, 0, 2.5, 5):
+                rg = Rig(52.5, max(5.0, coarse.dist + dd), max(6.0, coarse.height + dh))
+                if (rg.dist, rg.height) in seen:
+                    continue
+                seen.add((rg.dist, rg.height))
+                c = cost(rg)
+                if c < best_c:
+                    best, best_c = rg, c
+    fine = best
+    for dh in (-0.75, 0, 0.75):
+        for dd in (-1.25, 0, 1.25):
+            rg = Rig(52.5, max(5.0, fine.dist + dd), max(6.0, fine.height + dh))
+            if (rg.dist, rg.height) in seen:
+                continue
+            seen.add((rg.dist, rg.height))
             c = cost(rg)
             if c < best_c:
                 best, best_c = rg, c
@@ -614,6 +633,30 @@ def estimate_poses(obs: list[FrameObs], width: int, height: int, rig: Rig, strid
     return out
 
 
+def _refine_on_lines(rig: Rig, pose: Pose, pts: np.ndarray, cost: float) -> tuple[Pose, float]:
+    """Nudge tilt and pan so the visible markings land on the drawn pitch.
+
+    Frames posed from camera motion alone drift in tilt (the vertical texture shift is coarse), which
+    throws the far side of the picture metres off. A small search on the marking cost pulls it back.
+    """
+    best, best_c = pose, cost
+
+    def try_(p: Pose) -> None:
+        nonlocal best, best_c
+        c = _line_cost(rig, p, pts)
+        if c is not None and c < best_c:
+            best, best_c = p, c
+
+    for step, span in ((math.radians(0.5), 6), (math.radians(0.1), 5)):
+        base = best
+        for k in range(-span, span + 1):
+            try_(Pose(base.f, base.pan, base.tilt + k * step, base.cx, base.cy))
+        base = best
+        for k in range(-3, 4):
+            try_(Pose(base.f, base.pan + k * step, base.tilt, base.cx, base.cy))
+    return best, best_c
+
+
 # ---------------------------------------------------------------------------------------------
 # Pipeline hook
 
@@ -629,10 +672,13 @@ def apply_camera_model(
 ) -> dict | None:
     """Re-project every row of `chunks` (in place) with the per-frame camera pose.
 
-    Rows need ``t``, ``px_x`` and ``px_y``; frame rows get ``H`` and ``homography_quality`` replaced.
-    Rows on frames without a pose (close-ups, replays, crowd shots) are dropped, because any pitch
-    position there would be invented. Returns a summary, or None when the clip does not look like a
-    broadcast wide shot (then the caller keeps its own homographies).
+    Rows need ``t``, ``px_x`` and ``px_y``; frame rows get ``H``, ``homography_quality`` and
+    ``is_tactical_shot``. A frame is a tactical (wide) shot when turf covers >= 35 % of it, it is not a
+    close-up, a pose was found and the visible markings land within REPROJ_MAX_M of the drawn pitch.
+    Rows on other frames (replays, close-ups, bench shots, captions) are dropped, and so are people
+    more than 0.5 m outside the lines (crowd, staff, substitutes, ball kids, camera crew).
+    Ball rows are skipped here; the caller re-projects ball candidates with :func:`homography_at`.
+    Returns a summary, or None when the clip does not look like a broadcast wide shot.
     """
     if len(obs) < 5:
         return None
@@ -640,9 +686,17 @@ def apply_camera_model(
     stride = max(1, len(obs) // 1500)
     poses = estimate_poses(obs, width, height, rig, stride=stride)
     by_t: dict[float, tuple[np.ndarray, str]] = {}
+    rejected_reproj = 0
     for o, (pose, src) in zip(obs, poses):
         if pose is None:
             continue
+        if len(o.line_pts) >= 40:
+            lc = _line_cost(rig, pose, o.line_pts)
+            if src == "motion" and lc is not None and lc > 0.5:
+                pose, lc = _refine_on_lines(rig, pose, o.line_pts, lc)
+            if lc is not None and lc > REPROJ_MAX_M:
+                rejected_reproj += 1
+                continue
         Hm = homography_from_pose(rig, pose, width, height)
         if Hm is not None:
             by_t[round(o.t, 4)] = (Hm, src)
@@ -650,9 +704,13 @@ def apply_camera_model(
     if posed < min_posed_ratio:
         return None
 
+    lo_x, hi_x = -IN_PLAY_MARGIN_M, PITCH_L + IN_PLAY_MARGIN_M
+    lo_y, hi_y = -IN_PLAY_MARGIN_M, PITCH_W + IN_PLAY_MARGIN_M
+    off_pitch = 0
     for _, p_rows, f_rows in chunks:
         for fr in f_rows:
             hit = by_t.get(round(float(fr["t"]), 4))
+            fr["is_tactical_shot"] = hit is not None
             if hit is None:
                 fr["homography_quality"] = 0.0
             else:
@@ -660,16 +718,19 @@ def apply_camera_model(
                 fr["homography_quality"] = QUALITY[hit[1]]
         kept = []
         for r in p_rows:
+            if r.get("cls") == "ball":
+                continue
             hit = by_t.get(round(float(r["t"]), 4))
             if hit is None:
                 continue
-            Hm = hit[0]
-            u, v = float(r["px_x"]), float(r["px_y"])
-            w = Hm[2, 0] * u + Hm[2, 1] * v + Hm[2, 2]
-            if abs(w) < 1e-9:
+            g = _apply_h(hit[0], float(r["px_x"]), float(r["px_y"]))
+            if g is None:
                 continue
-            r["x"] = float(np.clip((Hm[0, 0] * u + Hm[0, 1] * v + Hm[0, 2]) / w, 0.0, PITCH_L))
-            r["y"] = float(np.clip((Hm[1, 0] * u + Hm[1, 1] * v + Hm[1, 2]) / w, 0.0, PITCH_W))
+            if not (lo_x <= g[0] <= hi_x and lo_y <= g[1] <= hi_y):
+                off_pitch += 1
+                continue
+            r["x"] = float(np.clip(g[0], 0.0, PITCH_L))
+            r["y"] = float(np.clip(g[1], 0.0, PITCH_W))
             kept.append(r)
         p_rows[:] = kept
 
@@ -679,4 +740,15 @@ def apply_camera_model(
         "rig": {"cam_x": rig.cam_x, "dist": rig.dist, "height": rig.height},
         "posed_ratio": round(posed, 3),
         "touchline_ratio": round(n_touch / len(obs), 3),
+        "tactical_ratio": round(posed, 3),
+        "rejected_reprojection": rejected_reproj,
+        "removed_off_pitch_rows": off_pitch,
+        "_h_by_t": by_t,
     }
+
+
+def _apply_h(Hm: np.ndarray, u: float, v: float) -> tuple[float, float] | None:
+    w = Hm[2, 0] * u + Hm[2, 1] * v + Hm[2, 2]
+    if abs(w) < 1e-9:
+        return None
+    return (Hm[0, 0] * u + Hm[0, 1] * v + Hm[0, 2]) / w, (Hm[1, 0] * u + Hm[1, 1] * v + Hm[1, 2]) / w

@@ -24,7 +24,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["keyframes"],
-      "properties": { "keyframes": { "type": "array", "items": { "$ref": "#/$defs/Keyframe" } } }
+      "properties": {
+        "keyframes": { "type": "array", "items": { "$ref": "#/$defs/Keyframe" } },
+        "auto_camera": { "type": "object", "description": "v2.1: broadcast camera model summary (rig, posed/touchline/tactical ratios)" }
+      }
     },
     "teams": {
       "type": "object",
@@ -43,6 +46,16 @@
         "board_overlays": { "type": "array", "items": { "type": "string" } },
         "playback_rate": { "type": "number", "minimum": 0.25, "maximum": 2.0 },
         "label_mode": { "type": "string", "enum": ["number", "position", "name"] }
+      }
+    },
+    "team_setup": {
+      "type": "object",
+      "description": "v2.1: recognised shirt colours and which one is 'our team'. home_key = team_a | team_b; colors = detected_team_colors",
+      "properties": {
+        "home_key": { "type": ["string", "null"], "enum": ["team_a", "team_b", null] },
+        "confirmed": { "type": "boolean" },
+        "colors": { "type": "object" },
+        "palette": { "type": "object" }
       }
     },
     "artifacts": {

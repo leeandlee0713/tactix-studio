@@ -102,5 +102,15 @@ export const api = {
       body: JSON.stringify(state),
     }),
 
+  previewTeams: (jobId: string) =>
+    apiFetch<{ ready: boolean; home_key: string | null; confirmed: boolean; teams: Array<{ key: string; hex: string; share?: number; thumbs?: string[] }> }>(
+      `/api/jobs/${jobId}/preview-teams`,
+    ),
+  setTeamSetup: (jobId: string, homeKey: string) =>
+    apiFetch<any>(`/api/jobs/${jobId}/team-setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ home_key: homeKey }),
+    }),
   updateYtDlp: () => apiFetch<{ ok: boolean; output: string }>('/api/tools/ytdlp-update', { method: 'POST' }),
 };

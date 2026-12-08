@@ -96,7 +96,7 @@ export async function analyzeVideoInBrowser(
   onProgress?.({ stage: 'analytics', progress: 0.93, message: '전술 지표 계산 중' });
 
   const projectState = {
-    schema_version: '2.0.0',
+    schema_version: '2.1.0',
     project_id: `local-${Date.now()}`,
     source: {
       type: 'local',
@@ -114,12 +114,19 @@ export async function analyzeVideoInBrowser(
     pitch: { length_m: 105.0, width_m: 68.0 },
     periods: [{ period: 1, start_sec: 0.0, end_sec: Number(maxDuration.toFixed(3)), home_attack_direction: 'ltr' }],
     calibration: { keyframes: [] },
-    teams: { home: { name: 'Home', color: '#22e1ff' }, away: { name: 'Away', color: '#ff5d8f' } },
+    teams: { home: { name: '우리팀', color: '#22e1ff' }, away: { name: '상대팀', color: '#ff5d8f' } },
     roster: [],
     id_merges: [],
     telestration_layers: [],
-    ui: { board_overlays: ['avg_formation', 'line_gaps'], playback_rate: 1.0, label_mode: 'number' },
+    ui: { board_overlays: ['line_gaps'], playback_rate: 1.0, label_mode: 'number' },
     artifacts: { tracks_dir: 'tracks/', metrics: 'tactical_metrics.json', job_id: null },
+    // shirt colours found by the browser engine; the user still picks which one is 'our team'
+    team_setup: {
+      palette: { team_a: clip.teamColors.home, team_b: clip.teamColors.away },
+      colors: { home: { hex: clip.teamColors.home.hex }, away: { hex: clip.teamColors.away.hex } },
+      home_key: 'team_a',
+      confirmed: false,
+    },
   };
 
   const { metrics, enrichedTracks } = computeTacticalMetrics(tracks, frames, projectState);

@@ -68,7 +68,7 @@ describe('Standalone Browser Analytics Engine', () => {
   });
 
   it('loadDemoLocal and recalculateLocal run purely in Zustand store', () => {
-    const { metrics } = useProjectStore.getState().loadDemoLocal('4-3-3', 20);
+    const { metrics } = useProjectStore.getState().loadDemoLocal('4-3-3');
     expect(metrics.teams.home.formation.overall.string).toBe('4-3-3');
 
     const updated = useProjectStore.getState().recalculateLocal({

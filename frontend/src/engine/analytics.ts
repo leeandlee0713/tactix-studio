@@ -3,6 +3,8 @@
  * Ports FCY assignRoles / splitLines and TactiX Studio Python analytics 1:1.
  */
 import { getPositionKo } from '../data/positions';
+import { buildInsights } from './insights';
+import { computeV3Blocks } from './phases';
 import type { TrackRow } from '../store/projectStore';
 import type { FrameMetaRow } from './homography';
 
@@ -108,7 +110,7 @@ export function splitLinesDP(xsSorted: number[], numLines: number): { sizes: num
   return { sizes, cost: dp[numLines][n] };
 }
 
-function classifyFormation(slotCoords: Array<[number, number]>, sampleSec?: number) {
+export function classifyFormation(slotCoords: Array<[number, number]>, sampleSec?: number) {
   if (sampleSec !== undefined && sampleSec < MIN_SAMPLE_SEC) {
     return { string: null, lines: null, confidence: null, reason: `Low sample (${sampleSec.toFixed(1)}s < ${MIN_SAMPLE_SEC}s)` };
   }
@@ -974,8 +976,13 @@ export function computeTacticalMetrics(
 
   const startSec = nF ? sortedFrames[0].t : 0;
   const endSec = nF ? sortedFrames[nF - 1].t + dts[nF - 1] : 0;
+  // v3: phases, turnovers, sequences, settled formations (same rules as the server)
+  const v3 = computeV3Blocks(tracks, sortedFrames, homeDirs, (pts) => classifyFormation(pts), ps);
+  for (const tm of ['home', 'away'] as const) teamsOut[tm] = { ...(teamsOut[tm] ?? {}), ...(v3.teams[tm] ?? {}) };
+
   const metrics = {
-    schema_version: '2.0.0',
+    schema_version: '2.1.0',
+    ...v3.top,
     segment: {
       label: `Sequence ${startSec.toFixed(0)}s-${endSec.toFixed(0)}s`,
       start_sec: Number(startSec.toFixed(3)),
@@ -997,5 +1004,6 @@ export function computeTacticalMetrics(
     teams: teamsOut,
   };
 
+  (metrics as any).insights = buildInsights(metrics, tracks, ps);
   return { metrics, enrichedTracks: tracks };
 }

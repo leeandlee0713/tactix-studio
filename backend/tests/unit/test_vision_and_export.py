@@ -90,12 +90,13 @@ def test_team_classification_accuracy() -> None:
 
 
 def test_ball_jump_rejection_and_interpolation() -> None:
-    ts = [0.0, 0.2, 0.4, 0.6, 0.8]
+    # v3: gaps up to 0.5 s are filled, balls faster than 38 m/s are rejected
+    ts = [0.0, 0.1, 0.2, 0.3, 0.4]
     cands = [
         [(20.0, 30.0, 200, 300, 10, 0.9)],
         [(22.0, 30.0, 220, 300, 10, 0.9)],
-        [],  # short 0.4s gap -> interpolate
-        [(90.0, 30.0, 900, 300, 10, 0.9)],  # >40m/s jump in 0.4s -> rejected
+        [],  # short gap -> interpolate
+        [(90.0, 30.0, 900, 300, 10, 0.9)],  # 68 m in 0.2 s (> 38 m/s) -> rejected
         [(26.0, 30.0, 260, 300, 10, 0.9)],
     ]
     res = clean_and_interpolate_ball(ts, cands)

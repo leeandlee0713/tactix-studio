@@ -115,7 +115,11 @@ def draw_telestration_on_frame(
                     cv2.addWeighted(overlay, float(lstyle.get("opacity", 0.25)), out, 1.0 - float(lstyle.get("opacity", 0.25)), 0, out)
                     cv2.polylines(out, [pts_px], isClosed=True, color=color, thickness=width, lineType=cv2.LINE_AA)
                 elif ltype == "arrow":
-                    cv2.arrowedLine(out, tuple(pts_px[0]), tuple(pts_px[-1]), color, width, cv2.LINE_AA, tipLength=0.18)
+                    if len(pts_px) > 2:  # curved arrow: polyline with the head on the last segment
+                        cv2.polylines(out, [pts_px[:-1]], isClosed=False, color=color, thickness=width, lineType=cv2.LINE_AA)
+                        cv2.arrowedLine(out, tuple(pts_px[-2]), tuple(pts_px[-1]), color, width, cv2.LINE_AA, tipLength=0.9)
+                    else:
+                        cv2.arrowedLine(out, tuple(pts_px[0]), tuple(pts_px[-1]), color, width, cv2.LINE_AA, tipLength=0.18)
                 else:
                     cv2.polylines(out, [pts_px], isClosed=False, color=color, thickness=width, lineType=cv2.LINE_AA)
 
