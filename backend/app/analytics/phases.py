@@ -410,13 +410,21 @@ class TacticalPhaseAnalyzer:
         since = 0.0
         start_x = 0.0
         last_owner: str | None = None
+        after_dead = False
         for k in range(n):
             if not in_play[k]:
                 out.append("dead_ball")
                 last_owner = None
+                after_dead = True
                 continue
             ow = owner[k]
-            if ow is not None and ow != last_owner:
+            if ow is not None and ow != last_owner and after_dead:
+                # a restart (throw-in, goal kick, free kick) is not a transition
+                phase = "in_possession" if ow == tm else "out_of_possession"
+                since, start_x = t[k], float(bxt[k])
+                last_owner = ow
+                after_dead = False
+            elif ow is not None and ow != last_owner:
                 if ow == tm:
                     phase = "attacking_transition" if last_owner == OTHER[tm] or (last_owner is None and out and out[-1] in ("out_of_possession", "defensive_transition")) else "in_possession"
                 else:
