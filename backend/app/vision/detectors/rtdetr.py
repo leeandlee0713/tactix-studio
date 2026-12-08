@@ -29,9 +29,6 @@ class RTDETRDetector(BaseDetector):
 
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
             self.session = ort.InferenceSession(str(model_path), providers=providers)
-        else:
-            self._hog = cv2.HOGDescriptor()
-            self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
     def detect(self, bgr_frame: np.ndarray) -> list[Detection]:
         if self.session is not None:
@@ -67,27 +64,52 @@ class RTDETRDetector(BaseDetector):
 
     def _detect_fallback(self, bgr_frame: np.ndarray) -> list[Detection]:
         """Lightweight OpenCV non-green foreground blob + white-ball fallback for offline MVP."""
-        hsv = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2HSV)
+        h_orig, w_orig = bgr_frame.shape[:2]
+        scale = 1.0
+        work = bgr_frame
+        if w_orig > 640:
+            scale = 640.0 / float(w_orig)
+            work = cv2.resize(bgr_frame, (640, max(1, int(round(h_orig * scale)))))
+        hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV)
         green = cv2.inRange(hsv, np.array([28, 30, 30]), np.array([92, 255, 255]))
         fg = cv2.bitwise_not(green)
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel)
         contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        h_img, w_img = bgr_frame.shape[:2]
+        h_img, w_img = work.shape[:2]
+        inv_s = 1.0 / scale
         dets: list[Detection] = []
         for cnt in contours:
             x, y, bw, bh = cv2.boundingRect(cnt)
             area = bw * bh
-            if area < 12 or area > (w_img * h_img * 0.15):
+            if area < 10 or area > (w_img * h_img * 0.15):
                 continue
             aspect = bh / max(1.0, float(bw))
             # Small circular bright blob -> ball candidate
-            if 4 <= bw <= 22 and 4 <= bh <= 22 and 0.6 <= aspect <= 1.5:
-                patch = bgr_frame[y : y + bh, x : x + bw]
+            if 3 <= bw <= 20 and 3 <= bh <= 20 and 0.6 <= aspect <= 1.5:
+                patch = work[y : y + bh, x : x + bw]
                 if float(np.mean(patch)) > 170.0:
-                    dets.append(Detection(float(x), float(y), float(x + bw), float(y + bh), 0.65, "ball"))
+                    dets.append(
+                        Detection(
+                            float(x * inv_s),
+                            float(y * inv_s),
+                            float((x + bw) * inv_s),
+                            float((y + bh) * inv_s),
+                            0.65,
+                            "ball",
+                        )
+                    )
                     continue
             # Upright silhouette -> player candidate
-            if bh >= 16 and 0.9 <= aspect <= 4.8:
-                dets.append(Detection(float(x), float(y), float(x + bw), float(y + bh), 0.75, "player"))
+            if bh >= 12 and 0.8 <= aspect <= 4.8:
+                dets.append(
+                    Detection(
+                        float(x * inv_s),
+                        float(y * inv_s),
+                        float((x + bw) * inv_s),
+                        float((y + bh) * inv_s),
+                        0.75,
+                        "player",
+                    )
+                )
         return dets

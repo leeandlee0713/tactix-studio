@@ -32,6 +32,33 @@ def probe_video(video_path: Path) -> dict[str, Any]:
         cap.release()
 
 
+def iter_sampled_frames(
+    video_path: Path,
+    sample_fps: float = 10.0,
+) -> Iterator[SampledFrame]:
+    """Yield one SampledFrame at a time without buffering raw video images in RAM (SPEC 3.4)."""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open video file: {video_path}")
+    try:
+        native_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if native_fps <= 0:
+            native_fps = 25.0
+        step = max(1, int(round(native_fps / max(0.5, sample_fps))))
+        frame_idx = 0
+        while True:
+            ok, img = cap.read()
+            if not ok:
+                break
+            if frame_idx % step == 0:
+                pos_msec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+                t = pos_msec / 1000.0 if pos_msec > 0 or frame_idx == 0 else (frame_idx / native_fps)
+                yield SampledFrame(t=round(t, 4), frame_idx=frame_idx, image=img)
+            frame_idx += 1
+    finally:
+        cap.release()
+
+
 def iter_frame_chunks(
     video_path: Path,
     sample_fps: float = 10.0,

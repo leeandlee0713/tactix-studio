@@ -10,7 +10,7 @@ import pandas as pd
 
 from app.analytics.engine import compute_tactical_metrics
 from app.config import PITCH_L, PITCH_W
-from app.ingest.frame_stream import iter_frame_chunks, probe_video
+from app.ingest.frame_stream import iter_sampled_frames, probe_video
 from app.ingest.scene_cut import SceneCutDetector
 from app.jobs.manager import JobManager, JobRecord
 from app.storage.parquet_store import write_chunk
@@ -63,122 +63,16 @@ def process_video_sync(
     early_feats: list[np.ndarray] = []
 
     est_chunks = max(1, int(np.ceil(max(1.0, info["duration_sec"]) / chunk_sec)))
+    est_frames = max(1, int(round(max(1.0, info["duration_sec"]) * sample_fps)))
 
-    for chunk_idx, frames in iter_frame_chunks(video_path, sample_fps=sample_fps, chunk_sec=chunk_sec):
-        if progress_cb:
-            progress_cb("detection", min(0.75, 0.1 + 0.65 * (chunk_idx / est_chunks)), chunk_idx + 1, est_chunks)
+    chunk_idx = 0
+    next_boundary = chunk_sec
+    timestamps: list[float] = []
+    raw_player_rows: list[dict[str, Any]] = []
+    ball_cands_per_frame: list[list[tuple[float, float, float, float, float, float]]] = []
+    frame_meta_rows: list[dict[str, Any]] = []
 
-        timestamps: list[float] = []
-        raw_player_rows: list[dict[str, Any]] = []
-        ball_cands_per_frame: list[list[tuple[float, float, float, float, float, float]]] = []
-        frame_meta_rows: list[dict[str, Any]] = []
-
-        for sf in frames:
-            t = sf.t
-            img = sf.image
-            timestamps.append(t)
-
-            is_cut, _, _ = cut_det.update(img)
-            if is_cut:
-                tracker.reset()
-
-            dets = detector.detect(img)
-            p_boxes = [(d.x1, d.y1, d.x2, d.y2) for d in dets if d.cls != "ball"]
-            H, hq, _ = homog.step(t, img, p_boxes, scene_cut=is_cut)
-
-            tracked = tracker.update(dets)
-
-            # Collect Lab features during first 30s (or until fitted)
-            frame_labs: list[tuple[int, str, np.ndarray | None, tuple[float, float, float, float]]] = []
-            for td in tracked:
-                box = (td.det.x1, td.det.y1, td.det.x2, td.det.y2)
-                lab = extract_torso_lab(img, box)
-                if not fitted and td.det.cls == "player" and lab is not None:
-                    early_feats.append(lab)
-                    team_clf.add_sample(lab)
-                frame_labs.append((td.track_id, td.det.cls, lab, box))
-
-                # OCR check on sharp large crops
-                if td.det.cls == "player":
-                    x1, y1, x2, y2 = [max(0, int(v)) for v in box]
-                    crop = img[y1 : y1 + max(1, int((y2 - y1) * 0.6)), x1:x2]
-                    if ocr.is_eligible(td.det.height, crop):
-                        reading = ocr.read_crop(crop)
-                        if reading is not None:
-                            voter.add_observation("home", td.track_id, reading)
-
-            if not fitted and (t >= 30.0 or len(early_feats) >= 24):
-                fitted = team_clf.fit()
-
-            # Project player bottom-center -> pitch coords
-            vis_h = 0
-            vis_a = 0
-            if tracked:
-                bcs = np.array([td.det.bottom_center for td in tracked], dtype=np.float64)
-                pitch_pts = project_points(H, bcs)
-                for td, (px_pt, (x1, y1, x2, y2)), (_, _, lab, _) in zip(
-                    tracked, zip(pitch_pts, [(t0.det.x1, t0.det.y1, t0.det.x2, t0.det.y2) for t0 in tracked]), frame_labs
-                ):
-                    px_x, px_y = td.det.bottom_center
-                    mx = float(np.clip(px_pt[0], 0.0, PITCH_L))
-                    my = float(np.clip(px_pt[1], 0.0, PITCH_W))
-                    tm = team_clf.predict(lab, cls_name=td.det.cls, track_id=td.track_id) if fitted else ("home" if td.det.cls == "goalkeeper" else "none")
-                    if td.det.cls == "player":
-                        if tm == "home":
-                            vis_h += 1
-                        elif tm == "away":
-                            vis_a += 1
-                    raw_player_rows.append(
-                        {
-                            "t": t,
-                            "period": 1,
-                            "track_id": td.track_id,
-                            "role_slot": -1,
-                            "jersey_num": -1,
-                            "cls": td.det.cls,
-                            "team": tm,
-                            "x": mx,
-                            "y": my,
-                            "px_x": px_x,
-                            "px_y": px_y,
-                            "conf": td.det.conf,
-                            "interpolated": False,
-                            "airborne_suspected": False,
-                        }
-                    )
-
-            # Ball candidates
-            b_dets = [d for d in dets if d.cls == "ball"]
-            b_list: list[tuple[float, float, float, float, float, float]] = []
-            if b_dets:
-                b_centers = np.array([d.center for d in b_dets], dtype=np.float64)
-                b_pitch = project_points(H, b_centers)
-                for bd, bp in zip(b_dets, b_pitch):
-                    cx, cy = bd.center
-                    b_list.append(
-                        (
-                            float(np.clip(bp[0], 0.0, PITCH_L)),
-                            float(np.clip(bp[1], 0.0, PITCH_W)),
-                            cx,
-                            cy,
-                            max(bd.x2 - bd.x1, bd.y2 - bd.y1),
-                            bd.conf,
-                        )
-                    )
-            ball_cands_per_frame.append(b_list)
-
-            frame_meta_rows.append(
-                {
-                    "t": t,
-                    "scene_cut": is_cut,
-                    "homography_quality": hq,
-                    "H": H.reshape(-1).tolist(),
-                    "visible_home": vis_h,
-                    "visible_away": vis_a,
-                }
-            )
-
-        # Clean & interpolate ball across chunk
+    def _flush_chunk(c_idx: int) -> None:
         cleaned_balls = clean_and_interpolate_ball(timestamps, ball_cands_per_frame)
         for bp in cleaned_balls:
             if bp is not None:
@@ -200,8 +94,121 @@ def process_video_sync(
                         "airborne_suspected": bp.airborne_suspected,
                     }
                 )
+        chunks_data.append((c_idx, list(raw_player_rows), list(frame_meta_rows)))
+        timestamps.clear()
+        raw_player_rows.clear()
+        ball_cands_per_frame.clear()
+        frame_meta_rows.clear()
 
-        chunks_data.append((chunk_idx, raw_player_rows, frame_meta_rows))
+    for f_i, sf in enumerate(iter_sampled_frames(video_path, sample_fps=sample_fps)):
+        t = sf.t
+        img = sf.image
+        while t >= next_boundary and timestamps:
+            _flush_chunk(chunk_idx)
+            chunk_idx += 1
+            next_boundary += chunk_sec
+
+        timestamps.append(t)
+        if progress_cb and (f_i % 20 == 0):
+            frac = min(1.0, (f_i + 1) / est_frames)
+            progress_cb("tracking", min(0.82, 0.1 + 0.72 * frac), chunk_idx + 1, est_chunks)
+
+        is_cut, _, _ = cut_det.update(img)
+        if is_cut:
+            tracker.reset()
+
+        dets = detector.detect(img)
+        p_boxes = [(d.x1, d.y1, d.x2, d.y2) for d in dets if d.cls != "ball"]
+        H, hq, _ = homog.step(t, img, p_boxes, scene_cut=is_cut)
+
+        tracked = tracker.update(dets)
+
+        frame_labs: list[tuple[int, str, np.ndarray | None, tuple[float, float, float, float]]] = []
+        for td in tracked:
+            box = (td.det.x1, td.det.y1, td.det.x2, td.det.y2)
+            lab = extract_torso_lab(img, box)
+            if not fitted and td.det.cls == "player" and lab is not None:
+                early_feats.append(lab)
+                team_clf.add_sample(lab)
+            frame_labs.append((td.track_id, td.det.cls, lab, box))
+
+            if td.det.cls == "player":
+                x1, y1, x2, y2 = [max(0, int(v)) for v in box]
+                crop = img[y1 : y1 + max(1, int((y2 - y1) * 0.6)), x1:x2]
+                if ocr.is_eligible(td.det.height, crop):
+                    reading = ocr.read_crop(crop)
+                    if reading is not None:
+                        voter.add_observation("home", td.track_id, reading)
+
+        if not fitted and (t >= 30.0 or len(early_feats) >= 24):
+            fitted = team_clf.fit()
+
+        vis_h = 0
+        vis_a = 0
+        if tracked:
+            bcs = np.array([td.det.bottom_center for td in tracked], dtype=np.float64)
+            pitch_pts = project_points(H, bcs)
+            for td, px_pt, (_, _, lab, _) in zip(tracked, pitch_pts, frame_labs):
+                px_x, px_y = td.det.bottom_center
+                mx = float(np.clip(px_pt[0], 0.0, PITCH_L))
+                my = float(np.clip(px_pt[1], 0.0, PITCH_W))
+                tm = team_clf.predict(lab, cls_name=td.det.cls, track_id=td.track_id) if fitted else ("home" if td.det.cls == "goalkeeper" else "none")
+                if td.det.cls == "player":
+                    if tm == "home":
+                        vis_h += 1
+                    elif tm == "away":
+                        vis_a += 1
+                raw_player_rows.append(
+                    {
+                        "t": t,
+                        "period": 1,
+                        "track_id": td.track_id,
+                        "role_slot": -1,
+                        "jersey_num": -1,
+                        "cls": td.det.cls,
+                        "team": tm,
+                        "x": mx,
+                        "y": my,
+                        "px_x": px_x,
+                        "px_y": px_y,
+                        "conf": td.det.conf,
+                        "interpolated": False,
+                        "airborne_suspected": False,
+                    }
+                )
+
+        b_dets = [d for d in dets if d.cls == "ball"]
+        b_list: list[tuple[float, float, float, float, float, float]] = []
+        if b_dets:
+            b_centers = np.array([d.center for d in b_dets], dtype=np.float64)
+            b_pitch = project_points(H, b_centers)
+            for bd, bp in zip(b_dets, b_pitch):
+                cx, cy = bd.center
+                b_list.append(
+                    (
+                        float(np.clip(bp[0], 0.0, PITCH_L)),
+                        float(np.clip(bp[1], 0.0, PITCH_W)),
+                        cx,
+                        cy,
+                        max(bd.x2 - bd.x1, bd.y2 - bd.y1),
+                        bd.conf,
+                    )
+                )
+        ball_cands_per_frame.append(b_list)
+
+        frame_meta_rows.append(
+            {
+                "t": t,
+                "scene_cut": is_cut,
+                "homography_quality": hq,
+                "H": H.reshape(-1).tolist(),
+                "visible_home": vis_h,
+                "visible_away": vis_a,
+            }
+        )
+
+    if timestamps:
+        _flush_chunk(chunk_idx)
 
     # Late K-means fit if <24 samples were seen before 30s
     if not fitted:

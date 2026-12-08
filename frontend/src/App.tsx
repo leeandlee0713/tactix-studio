@@ -84,11 +84,13 @@ export const App: React.FC = () => {
       try {
         const st = await api.getJob(jobId);
         setJobStatus(st);
+        setNotice(null);
         if (st.stage === 'done' || st.stage === 'needs_calibration') {
           window.clearInterval(timer);
           await onFinished();
         } else if (st.stage === 'error' || st.stage === 'cancelled') {
           window.clearInterval(timer);
+          setNotice(`작업 실패 (${st.stage}): ${st.message || st.error || '알 수 없는 오류'}`);
         }
       } catch {
         // retry on next tick
@@ -405,9 +407,19 @@ export const App: React.FC = () => {
       </div>
 
       {(notice || (jobStatus && jobStatus.stage !== 'done')) && (
-        <div className="bg-[#0e1626] border border-[#22e1ff]/40 rounded-xl px-4 py-2 text-xs flex items-center justify-between">
-          <span className="text-[#c5cee0]">{notice || `${jobStatus?.stage}: ${jobStatus?.message ?? ''}`}</span>
-          {jobStatus && jobStatus.stage !== 'done' && (
+        <div
+          className={`rounded-xl px-4 py-2 text-xs flex items-center justify-between border ${
+            jobStatus?.stage === 'error'
+              ? 'bg-[#ff5d8f]/10 border-[#ff5d8f]/60 text-[#ff5d8f]'
+              : 'bg-[#0e1626] border-[#22e1ff]/40 text-[#c5cee0]'
+          }`}
+        >
+          <span>
+            {jobStatus && jobStatus.stage !== 'done'
+              ? `[${jobStatus.stage}] ${jobStatus.message || notice || ''}`
+              : notice}
+          </span>
+          {jobStatus && jobStatus.stage !== 'done' && jobStatus.stage !== 'error' && (
             <span className="text-[#22e1ff] font-mono">{Math.round((jobStatus.progress ?? 0) * 100)}%</span>
           )}
         </div>
