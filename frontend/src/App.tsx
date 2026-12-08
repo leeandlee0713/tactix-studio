@@ -2,6 +2,7 @@ import { FolderOpen, Save, Settings, Upload, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { api } from './api/client';
 import { CalibrationTool } from './components/CalibrationTool';
+import { InsightsPanel } from './components/InsightsPanel';
 import { MetricsPanel } from './components/MetricsPanel';
 import { RosterEditor } from './components/RosterEditor';
 import { TacticalBoard } from './components/TacticalBoard';
@@ -50,6 +51,7 @@ export const App: React.FC = () => {
   const [serverDown, setServerDown] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone?: 'warn' | 'error' } | null>(null);
   const [activeTab, setActiveTab] = useState<'roster' | 'calibration'>('roster');
+  const [mainTab, setMainTab] = useState<'metrics' | 'insights'>('metrics');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backendDraft, setBackendDraft] = useState(backendUrl);
   const [connTestMsg, setConnTestMsg] = useState<string | null>(null);
@@ -553,8 +555,16 @@ export const App: React.FC = () => {
       <TeamSetupModal />
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          <MetricsPanel />
+        <div className="flex flex-col gap-3 lg:col-span-7">
+          <div className="seg self-start" role="tablist" aria-label="분석 보기">
+            <button type="button" role="tab" aria-selected={mainTab === 'metrics'} aria-pressed={mainTab === 'metrics'} onClick={() => setMainTab('metrics')} className="seg-btn">
+              지표
+            </button>
+            <button type="button" role="tab" aria-selected={mainTab === 'insights'} aria-pressed={mainTab === 'insights'} onClick={() => setMainTab('insights')} className="seg-btn">
+              분석 인사이트
+            </button>
+          </div>
+          {mainTab === 'metrics' ? <MetricsPanel /> : <InsightsPanel />}
         </div>
         <section className="panel flex flex-col gap-4 p-4 lg:col-span-5">
           <div className="seg self-start" role="tablist">

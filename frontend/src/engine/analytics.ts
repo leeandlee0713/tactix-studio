@@ -3,6 +3,7 @@
  * Ports FCY assignRoles / splitLines and TactiX Studio Python analytics 1:1.
  */
 import { getPositionKo } from '../data/positions';
+import { buildInsights } from './insights';
 import { computeV3Blocks } from './phases';
 import type { TrackRow } from '../store/projectStore';
 import type { FrameMetaRow } from './homography';
@@ -1003,5 +1004,6 @@ export function computeTacticalMetrics(
     teams: teamsOut,
   };
 
+  (metrics as any).insights = buildInsights(metrics, tracks, ps);
   return { metrics, enrichedTracks: tracks };
 }

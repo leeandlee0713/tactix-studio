@@ -42,4 +42,13 @@ describe('v3 phase engine (browser port)', () => {
     expect([vx, vy]).toEqual(toVertical(20, 8));
     expect(vx).toBeLessThan(34); // still on the left of the portrait board
   });
+
+  it('writes four insight briefings per team with diagram data', () => {
+    for (const tm of ['home', 'away'] as const) {
+      const ins = metrics.insights[tm];
+      expect(ins.map((i: any) => i.id)).toEqual(['structure', 'entries', 'hubs', 'transitions']);
+      for (const i of ins) expect(i.summary_text.length).toBeGreaterThan(20);
+    }
+    expect(metrics.insights.home[3].metrics.turnovers_won).toBe(2);
+  });
 });
