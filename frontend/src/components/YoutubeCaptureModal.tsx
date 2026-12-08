@@ -131,13 +131,17 @@ export const YoutubeCaptureModal: React.FC<Props> = ({ url, startSec, endSec, on
     if (!playerRef.current || !targetRef.current) return;
     setError(null);
     let session;
+    const asked = performance.now();
     try {
       session = await startTabCapture(targetRef.current);
     } catch (err: any) {
+      // refused in well under a second: no picker was shown, the browser itself blocks capture
+      // (in-app browsers, some managed PCs)
+      const blocked = performance.now() - asked < 600;
       setError(
-        err?.name === 'NotAllowedError'
+        err?.name === 'NotAllowedError' && !blocked
           ? '화면 공유를 허락해야 분석할 수 있어요. 다시 누르고 "이 탭"을 공유해 주세요.'
-          : `이 브라우저에서는 탭 녹화를 쓸 수 없어요 (${err?.message ?? err}). PC용 크롬이나 엣지에서 열어 주세요.`,
+          : '이 브라우저는 화면 공유(탭 녹화)를 막아 두었어요. PC용 크롬이나 엣지에서 이 사이트를 열어 주세요.',
       );
       return;
     }
@@ -196,6 +200,8 @@ export const YoutubeCaptureModal: React.FC<Props> = ({ url, startSec, endSec, on
           ) : (
             <div ref={hostRef} className="h-full w-full" />
           )}
+          {/* clicks on the player would pause it or open YouTube's own overlays, which then get analysed */}
+          <div className="absolute inset-0" aria-hidden="true" data-testid="yt-shield" />
         </div>
 
         {running ? (
