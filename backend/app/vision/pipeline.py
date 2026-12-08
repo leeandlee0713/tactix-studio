@@ -397,11 +397,11 @@ async def run_video_pipeline(
 
     def _progress_cb(stage: str, prog: float, chunk: int, total: int) -> None:
         asyncio.run_coroutine_threadsafe(
-            mgr.emit(job, stage=stage, progress=prog, chunk=chunk, chunks_total=total, message=f"Processing chunk {chunk}/{total}"),
+            mgr.emit(job, stage=stage, progress=prog, chunk=chunk, chunks_total=total, message=f"{chunk}/{total} 구간"),
             loop,
         )
 
-    await mgr.emit(job, stage="decoding", progress=0.08, message="Opening video stream")
+    await mgr.emit(job, stage="decoding", progress=0.08, message="영상 여는 중")
     res = await asyncio.to_thread(
         process_video_sync,
         video_path,
@@ -420,7 +420,7 @@ async def run_video_pipeline(
             stage="needs_calibration",
             progress=0.9,
             needs_calibration_at=res["needs_calibration_at"],
-            message="경기장 자동 인식이 불안정합니다. '위치 맞추기' 탭에서 영상 속 경기장 지점을 4곳 이상 찍어 맞춰 주세요.",
+            message="경기장 자동 인식이 불안정합니다. '경기장 좌표 보정' 탭에서 영상 속 경기장 지점을 4곳 이상 찍어 맞춰 주세요.",
         )
     else:
         await mgr.emit(job, stage="done", progress=1.0, message="분석 완료")

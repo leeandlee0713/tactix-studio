@@ -341,6 +341,7 @@ def analyze_team_roles(
             "slot_groups_out": [],
             "K": 0,
             "frames_used": 0,
+            "mean_visible": 0.0,
         }
 
     # Build state lookup
@@ -400,6 +401,7 @@ def analyze_team_roles(
             "slot_groups_out": [],
             "K": 0,
             "frames_used": 0,
+            "mean_visible": 0.0,
         }
 
     K = fcy_res.K

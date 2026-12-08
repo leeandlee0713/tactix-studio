@@ -1,0 +1,87 @@
+name: Deploy analysis server to Hugging Face
+
+# Puts the FastAPI analysis server on a free Hugging Face Docker Space so the website finds a
+# server from any computer. Needs one repository secret: HF_TOKEN (a Hugging Face "write" token).
+# Without it this workflow does nothing and the site keeps analysing in the browser.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - backend/app/**
+      - backend/pyproject.toml
+      - backend/tests/fixtures/**
+      - shared/**
+      - config/**
+      - deploy/hf-space/**
+      - .github/workflows/deploy-server.yml
+      - .github/scripts/hf_space.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: hf-space
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Find the Space
+        id: space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          TACTIX_SERVER_URL: ${{ vars.TACTIX_SERVER_URL }}
+        run: python .github/scripts/hf_space.py | tee -a "$GITHUB_OUTPUT"
+      - name: Skip without a Hugging Face token
+        if: steps.space.outputs.space == ''
+        run: echo "::notice::HF_TOKEN secret is not set, so no online analysis server is deployed. The website still works with in-browser analysis."
+      - name: Stage the server
+        if: steps.space.outputs.space != ''
+        run: |
+          mkdir -p stage/backend
+          cp -r backend/app backend/pyproject.toml backend/tests stage/backend/
+          cp -r shared config stage/
+          cp deploy/hf-space/Dockerfile deploy/hf-space/README.md stage/
+          find stage -name __pycache__ -prune -exec rm -rf {} +
+      - name: Upload to the Space
+        if: steps.space.outputs.space != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE: ${{ steps.space.outputs.space }}
+        run: |
+          pip install --quiet "huggingface_hub>=0.24"
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          space = os.environ["SPACE"]
+          api.create_repo(space, repo_type="space", space_sdk="docker", exist_ok=True, private=False)
+          api.upload_folder(folder_path="stage", repo_id=space, repo_type="space",
+                            commit_message=f"Deploy {os.environ.get('GITHUB_SHA', '')[:7]} from GitHub",
+                            delete_patterns=["backend/**", "shared/**", "config/**"])
+          print("deployed", space)
+          PY
+      - name: Wait for the server to answer
+        if: steps.space.outputs.space != ''
+        env:
+          URL: ${{ steps.space.outputs.url }}
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS "$URL/health" | grep -q '"ok"'; then echo "server is up at $URL"; exit 0; fi
+            sleep 15
+          done
+          echo "::warning::$URL did not answer within 15 minutes (the Space may still be building)."
+      - name: Rebuild the website so it knows the server address
+        if: steps.space.outputs.space != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy-pages.yml --ref main

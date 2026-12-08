@@ -24,8 +24,17 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Find the online analysis server
+        id: server
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          TACTIX_SERVER_URL: ${{ vars.TACTIX_SERVER_URL }}
+        run: python3 .github/scripts/hf_space.py | tee -a "$GITHUB_OUTPUT"
       - name: Install & Build Static Website
         working-directory: frontend
+        env:
+          VITE_TACTIX_SERVER_URL: ${{ steps.server.outputs.url }}
         run: |
           npm ci
           npm run typecheck

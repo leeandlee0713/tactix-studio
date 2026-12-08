@@ -184,7 +184,7 @@ class JobManager:
 
                 await run_video_pipeline(self, job, video_path)
             except asyncio.CancelledError:
-                await self.emit(job, stage="cancelled", message="Cancelled")
+                await self.emit(job, stage="cancelled", message="취소됨")
             except Exception as exc:
                 await self.emit(job, stage="error", error=str(exc), message=str(exc))
 
@@ -212,7 +212,7 @@ class JobManager:
                 from app.ingest.youtube_loader import download_youtube_section
                 from app.vision.pipeline import run_video_pipeline
 
-                await self.emit(job, stage="downloading", progress=0.05, message="Downloading YouTube section")
+                await self.emit(job, stage="downloading", progress=0.05, message="유튜브에서 구간을 받는 중")
                 pdir = project_dir(project_id, base_dir=self.base_dir)
                 dl_res = await asyncio.to_thread(download_youtube_section, url, start_sec, end_sec, pdir / "source")
                 job.video_path = dl_res["path"]
@@ -222,7 +222,7 @@ class JobManager:
                 save_project_state(st, base_dir=self.base_dir)
                 await run_video_pipeline(self, job, dl_res["path"])
             except asyncio.CancelledError:
-                await self.emit(job, stage="cancelled", message="Cancelled")
+                await self.emit(job, stage="cancelled", message="취소됨")
             except Exception as exc:
                 await self.emit(job, stage="error", error=str(exc), message=str(exc))
 
@@ -284,7 +284,7 @@ class JobManager:
             progress=1.0,
             chunk=n_chunks,
             chunks_total=max(1, n_chunks),
-            message="Dataset analytics ready",
+            message="분석 완료",
         )
         self.jobs[job_id] = job
         self.project_to_job[project_id] = job_id
