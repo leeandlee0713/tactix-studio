@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tactix.studio/schemas/broadcast_chunk.schema.json",
+  "title": "BroadcastChunk",
+  "description": "tactix.broadcast/1 — one 1-5 minute chunk of a broadcast (90 min) analysis, GET /api/jobs/{id}/chunks/{idx}. Pitch metres: x = length 0..105, y = width 0..68 (y=0 far touchline). Every player and ball carries status observed|inferred so the UI never mixes the two.",
+  "type": "object",
+  "required": ["schema", "chunk_idx", "t_start", "t_end", "frames"],
+  "properties": {
+    "schema": { "const": "tactix.broadcast/1" },
+    "chunk_idx": { "type": "integer", "minimum": 0 },
+    "t_start": { "type": "number" },
+    "t_end": { "type": "number" },
+    "frames": { "type": "array", "items": { "$ref": "#/$defs/Frame" } }
+  },
+  "$defs": {
+    "Status": { "type": "string", "enum": ["observed", "inferred"] },
+    "ShotType": { "type": "string", "enum": ["MAIN_WIDE", "CLOSEUP", "LOW_ANGLE", "REPLAY", "OTHER"] },
+    "Frame": {
+      "type": "object",
+      "required": ["t", "shot_type", "homography_confidence", "fov_polygon", "ball", "players"],
+      "properties": {
+        "t": { "type": "number", "description": "video seconds" },
+        "period": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "shot_type": { "$ref": "#/$defs/ShotType" },
+        "homography_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "fov_polygon": {
+          "description": "Camera field of view on the pitch, 4 corners in metres (far-left, far-right, near-right, near-left). null outside MAIN_WIDE.",
+          "oneOf": [{ "type": "null" }, { "type": "array", "minItems": 3, "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 } }]
+        },
+        "ball": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["x", "y", "status", "confidence"],
+              "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "status": { "$ref": "#/$defs/Status" }, "confidence": { "type": "number", "minimum": 0, "maximum": 1 } }
+            }
+          ]
+        },
+        "players": {
+          "description": "Empty outside MAIN_WIDE: the UI holds the last tactical positions.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "team", "x", "y", "status", "confidence"],
+            "properties": {
+              "id": { "type": "integer", "description": "stable player id across shots (re-ID); GK of each team keeps one id" },
+              "team": { "type": "string", "enum": ["home", "away"] },
+              "role": { "type": "string", "enum": ["GK", "PLAYER"] },
+              "slot": { "type": "integer", "minimum": -1, "maximum": 10, "description": "formation slot (GK=0), -1 unknown" },
+              "position": { "type": "string", "description": "slot abbreviation, e.g. RB" },
+              "jersey": { "type": "integer", "minimum": -1, "maximum": 99 },
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "status": { "$ref": "#/$defs/Status" },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "Meta": {
+      "title": "BroadcastMeta",
+      "description": "GET /api/jobs/{id}/meta",
+      "type": "object",
+      "required": ["schema", "job_id", "mode", "duration_sec", "sample_fps", "chunk_sec", "n_chunks", "periods", "segments", "teams"],
+      "properties": {
+        "schema": { "const": "tactix.broadcast/1" },
+        "job_id": { "type": "string" },
+        "mode": { "type": "string", "enum": ["broadcast_90m", "tactical_cam"] },
+        "title": { "type": "string" },
+        "duration_sec": { "type": "number" },
+        "sample_fps": { "type": "number" },
+        "chunk_sec": { "type": "number" },
+        "n_chunks": { "type": "integer" },
+        "chunks_ready": { "type": "integer", "description": "chunks written so far (playback may start before the job ends)" },
+        "periods": { "type": "array", "items": { "type": "object", "required": ["period", "start", "end", "home_attack_direction"], "properties": { "period": { "type": "integer" }, "start": { "type": "number" }, "end": { "type": "number" }, "home_attack_direction": { "type": "string", "enum": ["ltr", "rtl"] } } } },
+        "segments": { "description": "every shot, in order", "type": "array", "items": { "type": "object", "required": ["start", "end", "shot_type"], "properties": { "start": { "type": "number" }, "end": { "type": "number" }, "shot_type": { "$ref": "#/$defs/ShotType" } } } },
+        "non_tactical_segments": { "type": "array", "items": { "type": "object", "properties": { "start": { "type": "number" }, "end": { "type": "number" }, "shot_type": { "$ref": "#/$defs/ShotType" } } } },
+        "teams": {
+          "type": "object",
+          "properties": {
+            "home": { "$ref": "#/$defs/Team" },
+            "away": { "$ref": "#/$defs/Team" }
+          }
+        },
+        "events": { "type": "array", "items": { "type": "object", "required": ["t", "label"], "properties": { "t": { "type": "number" }, "label": { "type": "string" }, "kind": { "type": "string" } } } },
+        "summary": {
+          "type": "object",
+          "properties": {
+            "main_wide_ratio": { "type": "number" },
+            "observed_ratio": { "type": "number", "description": "observed players / (22 x tactical frames)" },
+            "mean_homography_confidence": { "type": "number" },
+            "imputer": { "type": "string" }
+          }
+        }
+      }
+    },
+    "Team": { "type": "object", "properties": { "name": { "type": "string" }, "color": { "type": "string" }, "formation": { "type": "string" } } }
+  }
+}

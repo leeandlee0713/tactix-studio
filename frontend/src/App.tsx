@@ -15,6 +15,8 @@ import { VideoWorkspace } from './components/VideoWorkspace';
 import { analyzeVideoInBrowser } from './engine/browserVision';
 import type { FormationName } from './engine/synthetic';
 import { useProjectStore } from './store/projectStore';
+import { BroadcastTimeline } from './components/BroadcastTimeline';
+import { mockBroadcastSource } from './engine/broadcastMock';
 
 const STAGE_LABEL: Record<string, string> = {
   queued: '대기 중',
@@ -65,6 +67,8 @@ export const App: React.FC = () => {
     serializeProjectState,
     restoreProjectState,
     setTeamPrompt,
+    broadcast,
+    loadBroadcast,
   } = useProjectStore();
 
   const [ytUrl, setYtUrl] = useState('');
@@ -87,7 +91,13 @@ export const App: React.FC = () => {
     try {
       const saved = localStorage.getItem('tactix_last_project_state');
       if (saved) {
-        const parsed = restoreProjectState(saved);
+        const parsed = JSON.parse(saved);
+        if (parsed?.source?.dataset === 'broadcast-sample') {
+          void loadBroadcast(mockBroadcastSource(), { videoUrl: null });
+          setNotice({ text: '지난 작업을 다시 열었어요 (중계화면 예시 경기)' });
+          return;
+        }
+        restoreProjectState(saved);
         if (parsed?.source?.dataset?.startsWith('demo-')) {
           setNotice({ text: `지난 작업을 다시 열었어요 (예시 경기 ${parsed.source.dataset.replace('demo-', '')})` });
           return;
@@ -97,7 +107,7 @@ export const App: React.FC = () => {
       // ignore invalid storage
     }
     loadDemoLocal('4-4-2');
-  }, [projectState, restoreProjectState, loadDemoLocal]);
+  }, [projectState, restoreProjectState, loadDemoLocal, loadBroadcast]);
 
   // Find an analysis server on load and keep looking in the background. A server that is in use
   // stays in use while it answers, so a running job never jumps to another server.
@@ -219,6 +229,13 @@ export const App: React.FC = () => {
     loadDemoLocal(demoForm);
     setAnalysisSummary(null);
     setNotice({ text: `샘플 경기(우리팀 ${demoForm})를 불러왔어요. 실제 영상이 아닌 연습용 움직임이에요.` });
+  };
+
+  // 90-minute broadcast sample: chunks are generated in the browser 5 minutes at a time
+  const handleLoadBroadcastSample = async () => {
+    await loadBroadcast(mockBroadcastSource(), { videoUrl: null });
+    setAnalysisSummary(null);
+    setNotice({ text: '중계화면 예시 경기(95분)를 불러왔어요. 가상 데이터이고, 화면 밖 선수는 추론 위치로 반투명하게 표시돼요.' });
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -364,8 +381,9 @@ export const App: React.FC = () => {
           <select
             value=""
             onChange={(e) => {
-              const f = e.target.value as FormationName;
-              if (f) handleLoadDemo(f);
+              const f = e.target.value;
+              if (f === 'broadcast') void handleLoadBroadcastSample();
+              else if (f) handleLoadDemo(f as FormationName);
             }}
             className="h-8 rounded-md border border-line bg-transparent px-2 text-[13px] text-ink-2 focus:outline-none focus-visible:border-[rgba(237,237,237,0.3)]"
             aria-label="샘플 불러오기"
@@ -378,6 +396,9 @@ export const App: React.FC = () => {
                 샘플 경기 (우리팀 {f})
               </option>
             ))}
+            <option value="broadcast" className="bg-card">
+              중계화면 예시 (90분)
+            </option>
           </select>
           <button type="button" onClick={handleExportProjectJson} disabled={!projectState} className="icon-btn" title="작업 저장 (파일로 내려받기)" aria-label="작업 저장">
             <Save size={18} strokeWidth={1.5} />
@@ -579,6 +600,7 @@ export const App: React.FC = () => {
         <div className="flex flex-col gap-4 lg:col-span-7">
           <VideoWorkspace />
           <TimelineEditor />
+          {broadcast && <BroadcastTimeline />}
         </div>
         <div className="lg:col-span-5">
           <TacticalBoard />

@@ -2,6 +2,25 @@ import React from 'react';
 import { useProjectStore } from '../store/projectStore';
 import { tokens } from '../theme/tokens';
 import { PositionBadge } from './PositionBadge';
+import { hms, loadEstimate, observationCount, tacticalFrameAt, holdTime } from '../engine/broadcastPlayback';
+
+/** "관측 18/22명 · 추론 4명 포함" for the moment on the board (own subscription: re-renders with the clock). */
+const ObservationBadge: React.FC = () => {
+  const broadcast = useProjectStore((s) => s.broadcast);
+  const t = useProjectStore((s) => s.currentTime);
+  if (!broadcast) return null;
+  const f = tacticalFrameAt(broadcast.chunks[broadcast.active], holdTime(broadcast.meta, t).t);
+  const c = observationCount(f);
+  return (
+    <span
+      data-testid="obs-badge"
+      className="rounded-md border border-line px-2 py-0.5 text-[12px] text-ink-2 tabular-nums"
+      title="카메라에 보인 선수(관측)와 포메이션·공 위치로 화면 밖 위치를 추정한 선수(추론)"
+    >
+      관측 {c.observed}/{c.total || 22}명 · 추론 {c.inferred}명 포함
+    </span>
+  );
+};
 
 const fmtM = (v: number | null | undefined) => (v == null ? '–' : `${v.toFixed(1)}m`);
 const fmtS = (v: number | null | undefined) => (v == null ? '–' : `${v.toFixed(1)}초`);
@@ -14,7 +33,7 @@ export function friendlyPlayerKey(key?: string | null): string {
 }
 
 export const MetricsPanel: React.FC = () => {
-  const { metrics, selectedTeam, analysisSummary } = useProjectStore();
+  const { metrics, selectedTeam, analysisSummary, broadcast, tracks, showBroadcastLoad, setBroadcastFlag } = useProjectStore();
 
   if (!metrics) {
     return (
@@ -58,6 +77,8 @@ export const MetricsPanel: React.FC = () => {
     { label: '선수 사이 세로 간격', hint: '앞뒤 선수까지 평균 거리', inV: fmtM(spIn.vertical_spacing_m), outV: fmtM(spOut.vertical_spacing_m) },
   ];
 
+  const bw = metrics.broadcast_window as { t_start: number; t_end: number } | undefined;
+  const load = broadcast && showBroadcastLoad && bw ? loadEstimate(tracks.filter((r) => r.t >= bw.t_start && r.t < bw.t_end), selectedTeam) : null;
   const validPct = Math.round((metrics.quality?.valid_frame_ratio ?? 0) * 100);
   const visible = team?.coverage?.mean_visible_field_players;
 
@@ -67,6 +88,16 @@ export const MetricsPanel: React.FC = () => {
         <h2 className="panel-title">
           {teamName} 지표 <span className="ml-1 text-[13px] font-normal text-ink-2">작전판에서 팀을 바꿀 수 있어요</span>
         </h2>
+        {broadcast && (
+          <div className="flex w-full flex-wrap items-center gap-2 text-[12px] text-muted tabular-nums" data-testid="broadcast-metrics-note">
+            <ObservationBadge />
+            {bw && (
+              <span>
+                지금 구간 {hms(bw.t_start)}–{hms(bw.t_end)} 기준 · 화면 밖 선수는 추론 위치 포함
+              </span>
+            )}
+          </div>
+        )}
         <span className="text-[12px] text-muted tabular-nums">
           영상 인식률 {validPct}% · 화면 내 평균 인식 선수 {visible != null ? visible.toFixed(1) : '–'}명
           {analysisSummary ? ` · 경기장 선 기준 맞춤 ${Math.round(analysisSummary.touchlineRatio * 100)}%` : ''}
@@ -81,6 +112,27 @@ export const MetricsPanel: React.FC = () => {
           </div>
         ))}
       </div>
+
+      {broadcast && (
+        <div className="flex flex-col gap-2" data-testid="broadcast-load">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-[13px] font-medium text-ink" title="중계화면 추정치(참고용)">
+              이동 거리 · 스프린트 <span className="ml-1 text-[12px] font-normal text-muted">중계화면 추정치(참고용)</span>
+            </h3>
+            <button type="button" className="chip" aria-pressed={showBroadcastLoad} onClick={() => setBroadcastFlag('showBroadcastLoad', !showBroadcastLoad)}>
+              {showBroadcastLoad ? '추정치 숨기기' : '추정치 보기'}
+            </button>
+          </div>
+          {load ? (
+            <p className="text-[13px] text-ink-2 tabular-nums" title="중계화면 추정치(참고용)">
+              화면에 보인 {Math.round(load.observedSec / 60)}선수·분 동안 {load.distanceKm.toFixed(2)}km, 스프린트(초속 7m 이상 1초) {load.sprints}회.
+              카메라가 비추지 않은 시간과 추론 위치는 빼고 셌어요.
+            </p>
+          ) : (
+            <p className="text-[12px] text-muted">중계화면은 선수가 자주 화면 밖으로 나가서 거리와 속도가 실제와 다를 수 있어요. 기본으로 꺼 두었어요.</p>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col gap-3">
         <div className="flex items-baseline justify-between">

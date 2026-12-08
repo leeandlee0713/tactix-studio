@@ -14,6 +14,9 @@ export interface TrackSeries {
   t: Float64Array;
   x: Float64Array;
   y: Float64Array;
+  /** broadcast only: 1 where the sample was placed by the imputer (not seen by the camera) */
+  inferred?: Uint8Array;
+  conf?: Float32Array;
 }
 
 export interface TrackIndex {
@@ -45,6 +48,10 @@ export function buildTrackIndex(tracks: TrackRow[]): TrackIndex {
       x: Float64Array.from(g, (r) => r.x),
       y: Float64Array.from(g, (r) => r.y),
     };
+    if (g.some((r) => r.status)) {
+      s.inferred = Uint8Array.from(g, (r) => (r.status === 'inferred' ? 1 : 0));
+      s.conf = Float32Array.from(g, (r) => r.conf);
+    }
     if (key === 'ball') ball = s;
     else players.push(s);
   }
@@ -76,6 +83,14 @@ export interface Sampled {
   /** 1 while tracked, fading towards 0.2 for up to 1 s after the player was last seen */
   alpha: number;
   ghost: boolean;
+  /** broadcast: the nearest sample was inferred (off screen) */
+  inferred?: boolean;
+  confidence?: number;
+}
+
+function withStatus(s: TrackSeries, i: number, out: Sampled): Sampled {
+  if (!s.inferred) return out;
+  return { ...out, inferred: s.inferred[i] === 1, confidence: s.conf ? s.conf[i] : undefined };
 }
 
 /** Catmull-Rom position at t; gaps over maxGap seconds are not bridged (the marker turns into a ghost). */
@@ -85,19 +100,19 @@ export function sampleSeries(s: TrackSeries, t: number, maxGap = 0.8, ghostSec =
   if (i < 0) return null;
   if (i >= n - 1 || s.t[i + 1] - s.t[i] > maxGap) {
     const dt = t - s.t[i];
-    if (dt <= 1e-6) return { x: s.x[i], y: s.y[i], alpha: 1, ghost: false };
+    if (dt <= 1e-6) return withStatus(s, i, { x: s.x[i], y: s.y[i], alpha: 1, ghost: false });
     if (dt > ghostSec) return null;
-    return { x: s.x[i], y: s.y[i], alpha: Math.max(0.2, 0.7 - dt * 0.5), ghost: true };
+    return withStatus(s, i, { x: s.x[i], y: s.y[i], alpha: Math.max(0.2, 0.7 - dt * 0.5), ghost: true });
   }
   const i0 = i > 0 && s.t[i] - s.t[i - 1] <= maxGap ? i - 1 : i;
   const i3 = i + 2 < n && s.t[i + 2] - s.t[i + 1] <= maxGap ? i + 2 : i + 1;
   const u = (t - s.t[i]) / (s.t[i + 1] - s.t[i]);
-  return {
+  return withStatus(s, u < 0.5 ? i : i + 1, {
     x: cr(s.x[i0], s.x[i], s.x[i + 1], s.x[i3], u),
     y: cr(s.y[i0], s.y[i], s.y[i + 1], s.y[i3], u),
     alpha: 1,
     ghost: false,
-  };
+  });
 }
 
 /** Ball positions over the last `sec` seconds (for the trail). */
