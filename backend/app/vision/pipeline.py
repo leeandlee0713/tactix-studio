@@ -270,6 +270,10 @@ def process_video_sync(
 
         write_all_chunks(project_dir_path, enriched, full_frames)
 
+    # Persist auto-detected pitch keyframe when user hasn't supplied manual keyframes yet
+    if not state.get("calibration", {}).get("keyframes") and homog.auto_keyframes:
+        state.setdefault("calibration", {})["keyframes"] = [homog.auto_keyframes[0]]
+
     save_project_state(state)
     save_metrics(state["project_id"], metrics)
     return {
@@ -312,7 +316,7 @@ async def run_video_pipeline(
             stage="needs_calibration",
             progress=0.9,
             needs_calibration_at=res["needs_calibration_at"],
-            message="Low homography quality detected; please calibrate keyframes",
+            message="피치 자동 인식 품질이 낮습니다. 아래 '호모그래피 보정' 탭에서 [현재 시각에 보정 적용]을 눌러 보정해 주세요.",
         )
     else:
-        await mgr.emit(job, stage="done", progress=1.0, message="Analysis complete")
+        await mgr.emit(job, stage="done", progress=1.0, message="분석 완료 (피치 자동 보정 적용됨)")

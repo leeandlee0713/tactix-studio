@@ -10,19 +10,46 @@ const PRESET_PITCH_CORNERS = [
 ];
 
 export const CalibrationTool: React.FC = () => {
-  const { jobId, backendUrl, currentTime, projectState, reprojectLocal, setMetrics, setProjectState, setJobLoaded } =
-    useProjectStore();
-  const [imgPts, setImgPts] = useState<number[][]>([
-    [120, 120],
-    [1800, 120],
-    [1800, 960],
-    [120, 960],
-  ]);
+  const {
+    jobId,
+    jobStatus,
+    backendUrl,
+    currentTime,
+    projectState,
+    reprojectLocal,
+    setMetrics,
+    setProjectState,
+    setJobLoaded,
+    setJobStatus,
+  } = useProjectStore();
+
+  const defaultImgPtsForVideo = (state: any): number[][] => {
+    const w = Number(state?.source?.fingerprint?.width) || 1280;
+    const h = Number(state?.source?.fingerprint?.height) || 720;
+    return [
+      [Math.round(w * 0.08), Math.round(h * 0.34)],
+      [Math.round(w * 0.92), Math.round(h * 0.34)],
+      [Math.round(w * 0.98), Math.round(h * 0.92)],
+      [Math.round(w * 0.02), Math.round(h * 0.92)],
+    ];
+  };
+
+  const [imgPts, setImgPts] = useState<number[][]>(() => defaultImgPtsForVideo(projectState));
   const [pitchPts, setPitchPts] = useState<number[][]>(PRESET_PITCH_CORNERS);
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setStatus(null);
+    const kfs = projectState?.calibration?.keyframes;
+    if (Array.isArray(kfs) && kfs.length > 0 && Array.isArray(kfs[0]?.image_pts) && kfs[0].image_pts.length >= 4) {
+      setImgPts(kfs[0].image_pts.slice(0, 4).map((p: number[]) => [Math.round(p[0]), Math.round(p[1])]));
+      if (Array.isArray(kfs[0]?.pitch_pts) && kfs[0].pitch_pts.length >= 4) {
+        setPitchPts(kfs[0].pitch_pts.slice(0, 4).map((p: number[]) => [Number(p[0]), Number(p[1])]));
+      }
+    } else {
+      setImgPts(defaultImgPtsForVideo(projectState));
+      setPitchPts(PRESET_PITCH_CORNERS);
+    }
   }, [projectState?.project_id, jobId]);
 
   const keyframes = projectState?.calibration?.keyframes ?? [];
@@ -66,6 +93,9 @@ export const CalibrationTool: React.FC = () => {
             });
           }
         }
+        if (jobStatus?.stage === 'needs_calibration') {
+          setJobStatus({ ...jobStatus, stage: 'done', progress: 1.0, message: '호모그래피 보정 및 지표 재계산 완료' });
+        }
         setStatus(`t=${kf.t}s 서버 보정 적용 완료`);
       } catch (err: any) {
         setStatus(`보정 오류: ${err.message}`);
@@ -81,7 +111,7 @@ export const CalibrationTool: React.FC = () => {
   };
 
   return (
-    <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 text-xs flex flex-col gap-3">
+    <div id="calibration-panel" className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 text-xs flex flex-col gap-3">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold text-[#f3f6fb]">호모그래피 보정 (4점 키프레임)</h3>
         <span className="text-[#8f9bb3]">현재 시각 t = {currentTime.toFixed(1)}s</span>

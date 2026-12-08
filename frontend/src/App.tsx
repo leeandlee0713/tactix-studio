@@ -417,14 +417,28 @@ export const App: React.FC = () => {
           className={`rounded-xl px-4 py-2 text-xs flex items-center justify-between gap-3 border ${
             jobStatus?.stage === 'error'
               ? 'bg-[#ff5d8f]/10 border-[#ff5d8f]/60 text-[#ff5d8f]'
-              : 'bg-[#0e1626] border-[#22e1ff]/40 text-[#c5cee0]'
+              : jobStatus?.stage === 'needs_calibration'
+                ? 'bg-[#f5b942]/10 border-[#f5b942]/60 text-[#f5d58c]'
+                : 'bg-[#0e1626] border-[#22e1ff]/40 text-[#c5cee0]'
           }`}
         >
           <span>
             {jobStatus && jobStatus.stage !== 'done'
-              ? `[${jobStatus.stage}] ${jobStatus.message || notice || ''} `
+              ? `[${jobStatus.stage === 'needs_calibration' ? '보정 안내' : jobStatus.stage}] ${jobStatus.message || notice || ''} `
               : notice}
           </span>
+          {jobStatus?.stage === 'needs_calibration' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('calibration');
+                setTimeout(() => document.getElementById('calibration-panel')?.scrollIntoView({ behavior: 'smooth' }), 50);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#f5b942] text-[#1a1405] font-bold shrink-0"
+            >
+              보정 패널로 이동
+            </button>
+          )}
           {jobStatus && !['done', 'needs_calibration', 'error', 'cancelled'].includes(jobStatus.stage) && (
             <span className="text-[#22e1ff] font-mono shrink-0">{Math.round((jobStatus.progress ?? 0) * 100)}%</span>
           )}
