@@ -10,7 +10,8 @@ const PRESET_PITCH_CORNERS = [
 ];
 
 export const CalibrationTool: React.FC = () => {
-  const { jobId, backendUrl, currentTime, projectState, reprojectLocal, setMetrics } = useProjectStore();
+  const { jobId, backendUrl, currentTime, projectState, reprojectLocal, setMetrics, setProjectState, setJobLoaded } =
+    useProjectStore();
   const [imgPts, setImgPts] = useState<number[][]>([
     [120, 120],
     [1800, 120],
@@ -43,7 +44,28 @@ export const CalibrationTool: React.FC = () => {
       setStatus('서버 재투영 및 지표 재계산 중...');
       try {
         const res = await api.calibrate(jobId, kf);
-        if (res.metrics) setMetrics(res.metrics);
+        const [result, tracksRes] = await Promise.all([api.getResult(jobId), api.getTracks(jobId)]);
+        const nextMetrics = res.metrics ?? result.metrics;
+        const nextState = result.project_state ?? (projectState
+          ? {
+              ...projectState,
+              calibration: {
+                ...(projectState.calibration ?? {}),
+                keyframes: res.keyframes ?? [...(projectState.calibration?.keyframes ?? []), kf],
+              },
+            }
+          : null);
+        if (nextState) {
+          setJobLoaded(jobId, nextMetrics, nextState, tracksRes.tracks);
+        } else {
+          if (nextMetrics) setMetrics(nextMetrics);
+          if (res.keyframes && projectState) {
+            setProjectState({
+              ...projectState,
+              calibration: { ...(projectState.calibration ?? {}), keyframes: res.keyframes },
+            });
+          }
+        }
         setStatus(`t=${kf.t}s 서버 보정 적용 완료`);
       } catch (err: any) {
         setStatus(`보정 오류: ${err.message}`);
