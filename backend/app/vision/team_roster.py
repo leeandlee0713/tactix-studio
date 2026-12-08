@@ -228,7 +228,7 @@ def assign_roster(rows: list[dict[str, Any]], palette: Palette, home: str | None
     # 4. re-identification within each team
     merges = _reid(by_track, info, label, gk_team, to_side)
 
-    # 5. at most 11 per team per frame, longest tracks first
+    # 5. at most 11 per team per frame: the goalkeeper first, then longest tracks
     length = defaultdict(int)
     for r in people:
         length[int(r["track_id"])] += 1
@@ -240,7 +240,14 @@ def assign_roster(rows: list[dict[str, Any]], palette: Palette, home: str | None
     capped = 0
     for rs in per_frame.values():
         if len(rs) > MAX_PER_TEAM:
-            rs.sort(key=lambda r: -length[int(r["track_id"])])
+            rs.sort(key=lambda r: (r.get("cls") != "goalkeeper", -length[int(r["track_id"])],
+                                   int(r["track_id"])))
+            gk_seen = False
+            for r in rs:
+                if r.get("cls") == "goalkeeper":
+                    if gk_seen:
+                        r["cls"] = "player"
+                    gk_seen = True
             for r in rs[MAX_PER_TEAM:]:
                 r["_drop"] = True
                 capped += 1
