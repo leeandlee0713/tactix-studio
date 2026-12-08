@@ -414,7 +414,7 @@ export const App: React.FC = () => {
 
       {(notice || (jobStatus && jobStatus.stage !== 'done')) && (
         <div
-          className={`rounded-xl px-4 py-2 text-xs flex items-center justify-between border ${
+          className={`rounded-xl px-4 py-2 text-xs flex items-center justify-between gap-3 border ${
             jobStatus?.stage === 'error'
               ? 'bg-[#ff5d8f]/10 border-[#ff5d8f]/60 text-[#ff5d8f]'
               : 'bg-[#0e1626] border-[#22e1ff]/40 text-[#c5cee0]'
@@ -422,11 +422,11 @@ export const App: React.FC = () => {
         >
           <span>
             {jobStatus && jobStatus.stage !== 'done'
-              ? `[${jobStatus.stage}] ${jobStatus.message || notice || ''}`
+              ? `[${jobStatus.stage}] ${jobStatus.message || notice || ''} `
               : notice}
           </span>
           {jobStatus && !['done', 'needs_calibration', 'error', 'cancelled'].includes(jobStatus.stage) && (
-            <span className="text-[#22e1ff] font-mono">{Math.round((jobStatus.progress ?? 0) * 100)}%</span>
+            <span className="text-[#22e1ff] font-mono shrink-0">{Math.round((jobStatus.progress ?? 0) * 100)}%</span>
           )}
         </div>
       )}

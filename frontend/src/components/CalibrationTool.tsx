@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useProjectStore } from '../store/projectStore';
 
@@ -19,6 +19,10 @@ export const CalibrationTool: React.FC = () => {
   ]);
   const [pitchPts, setPitchPts] = useState<number[][]>(PRESET_PITCH_CORNERS);
   const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStatus(null);
+  }, [projectState?.project_id, jobId]);
 
   const keyframes = projectState?.calibration?.keyframes ?? [];
 

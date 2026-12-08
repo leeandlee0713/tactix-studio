@@ -63,45 +63,50 @@ class RTDETRDetector(BaseDetector):
         return dets
 
     def _detect_fallback(self, bgr_frame: np.ndarray) -> list[Detection]:
-        """Lightweight OpenCV non-green foreground blob + white-ball fallback for offline MVP."""
+        """Lightweight OpenCV pitch-masked foreground blob + white-ball fallback for wide-angle broadcasts."""
         h_orig, w_orig = bgr_frame.shape[:2]
         scale = 1.0
         work = bgr_frame
-        if w_orig > 640:
-            scale = 640.0 / float(w_orig)
-            work = cv2.resize(bgr_frame, (640, max(1, int(round(h_orig * scale)))))
+        if w_orig > 960:
+            scale = 960.0 / float(w_orig)
+            work = cv2.resize(bgr_frame, (960, max(1, int(round(h_orig * scale)))))
         hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV)
-        green = cv2.inRange(hsv, np.array([28, 30, 30]), np.array([92, 255, 255]))
-        fg = cv2.bitwise_not(green)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        green = cv2.inRange(hsv, np.array([25, 25, 25]), np.array([95, 255, 255]))
+
+        # Restrict detections to the main pitch turf convex hull so stadium crowds/stands are excluded
+        k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        turf_closed = cv2.morphologyEx(green, cv2.MORPH_CLOSE, k_close)
+        g_cnts, _ = cv2.findContours(turf_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        pitch_mask = np.zeros_like(green)
+        if g_cnts:
+            largest = max(g_cnts, key=cv2.contourArea)
+            if cv2.contourArea(largest) > (green.size * 0.12):
+                hull = cv2.convexHull(largest)
+                cv2.drawContours(pitch_mask, [hull], -1, 255, thickness=-1)
+                # Erode slightly to drop ad boards at perimeter
+                pitch_mask = cv2.erode(pitch_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)))
+        if not np.any(pitch_mask):
+            pitch_mask[:] = 255
+
+        # Exclude bright thin pitch lines from player foreground
+        white_lines = cv2.inRange(hsv, np.array([0, 0, 185]), np.array([180, 55, 255]))
+        fg = cv2.bitwise_and(cv2.bitwise_not(green), pitch_mask)
+        fg = cv2.bitwise_and(fg, cv2.bitwise_not(white_lines))
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel)
         contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
         h_img, w_img = work.shape[:2]
         inv_s = 1.0 / scale
         dets: list[Detection] = []
         for cnt in contours:
             x, y, bw, bh = cv2.boundingRect(cnt)
             area = bw * bh
-            if area < 10 or area > (w_img * h_img * 0.15):
+            if area < 16 or area > (w_img * h_img * 0.05):
                 continue
             aspect = bh / max(1.0, float(bw))
-            # Small circular bright blob -> ball candidate
-            if 3 <= bw <= 20 and 3 <= bh <= 20 and 0.6 <= aspect <= 1.5:
-                patch = work[y : y + bh, x : x + bw]
-                if float(np.mean(patch)) > 170.0:
-                    dets.append(
-                        Detection(
-                            float(x * inv_s),
-                            float(y * inv_s),
-                            float((x + bw) * inv_s),
-                            float((y + bh) * inv_s),
-                            0.65,
-                            "ball",
-                        )
-                    )
-                    continue
-            # Upright silhouette -> player candidate
-            if bh >= 12 and 0.8 <= aspect <= 4.8:
+            # Upright player silhouette on wide-angle tactical footage
+            if 7 <= bh <= 90 and 3 <= bw <= 45 and 0.8 <= aspect <= 4.5:
                 dets.append(
                     Detection(
                         float(x * inv_s),
@@ -110,6 +115,23 @@ class RTDETRDetector(BaseDetector):
                         float((y + bh) * inv_s),
                         0.75,
                         "player",
+                    )
+                )
+
+        # Ball candidates: small compact bright blobs inside pitch hull
+        ball_fg = cv2.bitwise_and(white_lines, pitch_mask)
+        b_cnts, _ = cv2.findContours(ball_fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in b_cnts:
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if 3 <= bw <= 14 and 3 <= bh <= 14 and 0.6 <= (bh / max(1.0, float(bw))) <= 1.6:
+                dets.append(
+                    Detection(
+                        float(x * inv_s),
+                        float(y * inv_s),
+                        float((x + bw) * inv_s),
+                        float((y + bh) * inv_s),
+                        0.65,
+                        "ball",
                     )
                 )
         return dets
