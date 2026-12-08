@@ -3,12 +3,15 @@
  * Requires zero backend server.
  */
 import { tokens } from '../theme/tokens';
+import { type FrameMetaRow, frameMetaAt, invert3x3, projectPoint } from './homography';
 
 export async function exportTelestrationInBrowser(opts: {
   layers: any[];
   durationSec: number;
   videoUrl?: string | null;
   fps?: number;
+  /** Per-frame camera mapping from the analysis; drawings then stick to the grass as the camera pans. */
+  frames?: FrameMetaRow[];
   onProgress?: (pct: number) => void;
 }): Promise<{ blob: Blob; filename: string; encoder: string }> {
   const w = 960;
@@ -68,7 +71,7 @@ export async function exportTelestrationInBrowser(opts: {
     } else {
       ctx.fillStyle = tokens.board.pitch;
       ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = tokens.mint;
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
       ctx.lineWidth = 2;
       ctx.strokeRect(24, 24, w - 48, h - 48);
       ctx.beginPath();
@@ -76,6 +79,19 @@ export async function exportTelestrationInBrowser(opts: {
       ctx.lineTo(w / 2, h - 24);
       ctx.stroke();
     }
+
+    // pitch metres -> canvas pixels at this moment
+    const fm = videoEl && opts.frames?.length ? frameMetaAt(opts.frames, t) : undefined;
+    const Hinv = fm && !fm.scene_cut && fm.homography_quality > 0.3 ? invert3x3(fm.H) : null;
+    const sx = videoEl ? w / (videoEl.videoWidth || w) : 1;
+    const sy = videoEl ? h / (videoEl.videoHeight || h) : 1;
+    const toPx = (x: number, y: number): [number, number] => {
+      if (Hinv) {
+        const [u, v] = projectPoint(Hinv, x, y);
+        return [u * sx, v * sy];
+      }
+      return [(x / 105) * w, (y / 68) * h];
+    };
 
     for (const l of opts.layers ?? []) {
       if (t < l.t_start || t > l.t_end) continue;
@@ -85,21 +101,17 @@ export async function exportTelestrationInBrowser(opts: {
       ctx.fillStyle = col;
       ctx.lineWidth = l.style?.width ?? 3;
       if (l.type === 'ring' && l.anchor) {
-        const cx = (l.anchor.x / 105) * w;
-        const cy = (l.anchor.y / 68) * h;
+        const [cx, cy] = toPx(l.anchor.x, l.anchor.y);
         ctx.beginPath();
-        ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+        ctx.ellipse(cx, cy, 22, Hinv ? 10 : 22, 0, 0, Math.PI * 2);
         ctx.stroke();
       } else if (l.type === 'pitch_text' && l.anchor) {
-        const cx = (l.anchor.x / 105) * w;
-        const cy = (l.anchor.y / 68) * h;
-        ctx.font = 'bold 20px sans-serif';
+        const [cx, cy] = toPx(l.anchor.x, l.anchor.y);
+        ctx.font = `600 20px ${tokens.font}`;
         ctx.fillText(l.text ?? '', cx, cy);
       } else if (l.type === 'arrow' && l.points?.length >= 2) {
-        const x0 = (l.points[0].x / 105) * w;
-        const y0 = (l.points[0].y / 68) * h;
-        const x1 = (l.points[1].x / 105) * w;
-        const y1 = (l.points[1].y / 68) * h;
+        const [x0, y0] = toPx(l.points[0].x, l.points[0].y);
+        const [x1, y1] = toPx(l.points[1].x, l.points[1].y);
         ctx.beginPath();
         ctx.moveTo(x0, y0);
         ctx.lineTo(x1, y1);
@@ -115,5 +127,5 @@ export async function exportTelestrationInBrowser(opts: {
   recorder.stop();
   const blob = await donePromise;
   const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-  return { blob, filename: `tactix_telestration.${ext}`, encoder: `browser-${mimeType}` };
+  return { blob, filename: `tactix_drawing.${ext}`, encoder: `browser-${mimeType}` };
 }

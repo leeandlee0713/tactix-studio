@@ -35,3 +35,4 @@
 - `zustand` (MIT)
 - `vite`, `tailwindcss`, `vitest` (MIT)
 - `lucide-react` (ISC)
+- `pretendard` (SIL Open Font License 1.1, 인터페이스 글꼴. 글꼴 파일을 앱에 함께 묶어 배포 가능, 글꼴 단독 판매 금지)

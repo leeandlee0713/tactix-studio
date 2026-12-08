@@ -8,8 +8,8 @@ interface PositionBadgeProps {
 }
 
 /**
- * Displays English position abbreviation (RB, ST, etc.).
- * Hover shows tooltip; click/tap opens a small popover with Korean name and position_shares (SPEC 8.4).
+ * English position abbreviation (RB, ST...). Hover shows a tooltip; click/tap opens a small popover
+ * with the Korean name and how often the player was in each position (SPEC 8.4).
  */
 export const PositionBadge: React.FC<PositionBadgeProps> = ({ position, shares, className = '' }) => {
   const [open, setOpen] = useState(false);
@@ -18,17 +18,13 @@ export const PositionBadge: React.FC<PositionBadgeProps> = ({ position, shares, 
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
-  if (!position) {
-    return <span className="text-dim text-xs">-</span>;
-  }
+  if (!position) return <span className="text-[12px] text-muted">–</span>;
 
   const ko = getPositionKo(position);
   const topShares = shares
@@ -44,11 +40,12 @@ export const PositionBadge: React.FC<PositionBadgeProps> = ({ position, shares, 
       <button
         type="button"
         title={topShares ? `${ko} · ${topShares}` : ko}
+        aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[#0e1626] border border-[#1b2740] text-[#22e1ff] hover:border-[#22e1ff] transition cursor-pointer"
+        className="inline-flex h-6 min-w-[36px] items-center justify-center rounded-md bg-raised px-1.5 text-[12px] font-medium text-ink transition-colors duration-150 ease-out hover:bg-[#2c2c2f]"
       >
         {position}
       </button>
@@ -56,10 +53,10 @@ export const PositionBadge: React.FC<PositionBadgeProps> = ({ position, shares, 
         <div
           role="dialog"
           aria-label={`${position} position details`}
-          className="absolute z-50 left-0 mt-1.5 w-max max-w-xs px-3 py-2 rounded-xl bg-[#0a101c] border border-[#22e1ff]/60 shadow-xl text-xs text-[#f3f6fb]"
+          className="absolute left-0 z-50 mt-1 w-max max-w-xs rounded-lg border border-line bg-raised px-3 py-2 text-[13px] text-ink shadow-lg"
         >
-          <div className="font-semibold text-[#62d6a8]">{ko}</div>
-          {topShares && <div className="text-[#c5cee0] mt-0.5">{topShares}</div>}
+          <div className="font-medium">{ko}</div>
+          {topShares && <div className="mt-0.5 text-[12px] text-ink-2 tabular-nums">{topShares}</div>}
         </div>
       )}
     </span>

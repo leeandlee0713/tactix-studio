@@ -1,24 +1,32 @@
+import { Crosshair, Trash2 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { LANDMARKS } from '../data/landmarks';
 import { useProjectStore } from '../store/projectStore';
 
-const PRESET_PITCH_CORNERS = [
-  [0, 0],
-  [105, 0],
-  [105, 68],
-  [0, 68],
-];
-
+/**
+ * 4-point calibration: pick a pitch spot you can see (say, a penalty box corner), click it on the
+ * video, repeat for 4 spots, apply. The fix is carried through the camera movement of the whole clip.
+ */
 export const CalibrationTool: React.FC = () => {
-  const { jobId, backendUrl, currentTime, projectState, reprojectLocal, setMetrics, setProjectState, setJobLoaded } =
-    useProjectStore();
-  const [imgPts, setImgPts] = useState<number[][]>([
-    [120, 120],
-    [1800, 120],
-    [1800, 960],
-    [120, 960],
-  ]);
-  const [pitchPts, setPitchPts] = useState<number[][]>(PRESET_PITCH_CORNERS);
+  const {
+    jobId,
+    backendUrl,
+    currentTime,
+    projectState,
+    calibPoints,
+    calibPicking,
+    localVideoUrl,
+    setCalibPicking,
+    removeCalibPoint,
+    clearCalibPoints,
+    reprojectLocal,
+    setMetrics,
+    setProjectState,
+    setJobLoaded,
+    setPlaying,
+  } = useProjectStore();
+  const [landmarkId, setLandmarkId] = useState(LANDMARKS[0].id);
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
@@ -26,121 +34,120 @@ export const CalibrationTool: React.FC = () => {
   }, [projectState?.project_id, jobId]);
 
   const keyframes = projectState?.calibration?.keyframes ?? [];
+  const hasVideo = !!localVideoUrl || (!!backendUrl && !!jobId);
+  const used = new Set(calibPoints.map((p) => p.id));
 
-  const updatePt = (
-    setter: React.Dispatch<React.SetStateAction<number[][]>>,
-    idx: number,
-    axis: 0 | 1,
-    val: string,
-  ) => {
-    const num = Number(val);
-    if (Number.isNaN(num)) return;
-    setter((prev) => prev.map((pt, i) => (i === idx ? (axis === 0 ? [num, pt[1]] : [pt[0], num]) : pt)));
+  const startPick = () => {
+    const lm = LANDMARKS.find((l) => l.id === landmarkId);
+    if (!lm) return;
+    setPlaying(false);
+    setCalibPicking(lm);
+    // move the selector to the next unused spot for the next round
+    const next = LANDMARKS.find((l) => l.id !== lm.id && !used.has(l.id));
+    if (next) setLandmarkId(next.id);
   };
 
   const handleApply = async () => {
-    const kf = { t: Number(currentTime.toFixed(2)), image_pts: imgPts, pitch_pts: pitchPts };
+    if (calibPoints.length < 4) return;
+    const kf = {
+      t: Number(currentTime.toFixed(2)),
+      image_pts: calibPoints.map((p) => p.img),
+      pitch_pts: calibPoints.map((p) => p.pitch),
+    };
     if (backendUrl && jobId) {
-      setStatus('서버 재투영 및 지표 재계산 중...');
+      setStatus('서버에서 다시 계산하는 중');
       try {
         const res = await api.calibrate(jobId, kf);
         const [result, tracksRes] = await Promise.all([api.getResult(jobId), api.getTracks(jobId)]);
         const nextMetrics = res.metrics ?? result.metrics;
-        const nextState = result.project_state ?? (projectState
-          ? {
-              ...projectState,
-              calibration: {
-                ...(projectState.calibration ?? {}),
-                keyframes: res.keyframes ?? [...(projectState.calibration?.keyframes ?? []), kf],
-              },
-            }
-          : null);
-        if (nextState) {
-          setJobLoaded(jobId, nextMetrics, nextState, tracksRes.tracks);
-        } else {
+        const nextState =
+          result.project_state ??
+          (projectState
+            ? {
+                ...projectState,
+                calibration: {
+                  ...(projectState.calibration ?? {}),
+                  keyframes: res.keyframes ?? [...(projectState.calibration?.keyframes ?? []), kf],
+                },
+              }
+            : null);
+        if (nextState) setJobLoaded(jobId, nextMetrics, nextState, tracksRes.tracks);
+        else {
           if (nextMetrics) setMetrics(nextMetrics);
           if (res.keyframes && projectState) {
-            setProjectState({
-              ...projectState,
-              calibration: { ...(projectState.calibration ?? {}), keyframes: res.keyframes },
-            });
+            setProjectState({ ...projectState, calibration: { ...(projectState.calibration ?? {}), keyframes: res.keyframes } });
           }
         }
-        setStatus(`t=${kf.t}s 서버 보정 적용 완료`);
+        setStatus(`${kf.t}초 장면 기준으로 맞췄어요`);
+        clearCalibPoints();
       } catch (err: any) {
-        setStatus(`보정 오류: ${err.message}`);
+        setStatus(`맞추지 못했어요: ${err.message}`);
       }
       return;
     }
     if (!projectState) {
-      setStatus('먼저 데모나 영상을 불러오세요.');
+      setStatus('먼저 영상을 올리거나 예시 경기를 불러오세요');
       return;
     }
     reprojectLocal(kf);
-    setStatus(`t=${kf.t}s 브라우저 재투영 및 지표 재계산 완료`);
+    setStatus(`${kf.t}초 장면 기준으로 전체 영상을 다시 계산했어요`);
+    clearCalibPoints();
   };
 
   return (
-    <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 text-xs flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[#f3f6fb]">호모그래피 보정 (4점 키프레임)</h3>
-        <span className="text-[#8f9bb3]">현재 시각 t = {currentTime.toFixed(1)}s</span>
-      </div>
+    <div className="flex flex-col gap-4">
+      <p className="text-[13px] leading-relaxed text-ink-2">
+        자동 인식이 어긋나 보이면, 영상을 멈추고 화면에 보이는 경기장 지점 4곳을 찍어 주세요. 한 장면만 맞춰도 카메라가 움직인 나머지 구간에 함께 적용돼요.
+      </p>
 
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <div className="text-[#8f9bb3] mb-1">영상 픽셀 좌표 (px)</div>
-          {imgPts.map((pt, i) => (
-            <div key={i} className="flex items-center gap-1.5 mb-1">
-              <span className="text-[#62d6a8] w-4">P{i + 1}</span>
-              <input
-                type="number"
-                value={pt[0]}
-                onChange={(e) => updatePt(setImgPts, i, 0, e.target.value)}
-                className="w-20 px-2 py-1 rounded bg-[#0e1626] border border-[#1b2740]"
-              />
-              <input
-                type="number"
-                value={pt[1]}
-                onChange={(e) => updatePt(setImgPts, i, 1, e.target.value)}
-                className="w-20 px-2 py-1 rounded bg-[#0e1626] border border-[#1b2740]"
-              />
-            </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={landmarkId} onChange={(e) => setLandmarkId(e.target.value)} className="field min-w-0 flex-1" aria-label="경기장 지점">
+          {LANDMARKS.map((l) => (
+            <option key={l.id} value={l.id}>
+              {used.has(l.id) ? '✓ ' : ''}
+              {l.name}
+            </option>
           ))}
-        </div>
-        <div>
-          <div className="text-[#8f9bb3] mb-1">피치 좌표 (105×68m)</div>
-          {pitchPts.map((pt, i) => (
-            <div key={i} className="flex items-center gap-1.5 mb-1">
-              <span className="text-[#22e1ff] w-4">M{i + 1}</span>
-              <input
-                type="number"
-                value={pt[0]}
-                onChange={(e) => updatePt(setPitchPts, i, 0, e.target.value)}
-                className="w-20 px-2 py-1 rounded bg-[#0e1626] border border-[#1b2740]"
-              />
-              <input
-                type="number"
-                value={pt[1]}
-                onChange={(e) => updatePt(setPitchPts, i, 1, e.target.value)}
-                className="w-20 px-2 py-1 rounded bg-[#0e1626] border border-[#1b2740]"
-              />
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between">
-        <span className="text-[#8f9bb3]">등록된 키프레임: {keyframes.length}개</span>
-        <button
-          type="button"
-          onClick={handleApply}
-          className="px-3 py-1.5 rounded-lg bg-[#22e1ff] text-[#062230] font-semibold"
-        >
-          현재 시각에 보정 적용
+        </select>
+        <button type="button" onClick={startPick} disabled={!hasVideo} className="btn-secondary">
+          <Crosshair size={16} strokeWidth={1.5} />
+          {calibPicking ? '영상에서 클릭' : '영상에서 찍기'}
         </button>
       </div>
-      {status && <div className="text-[#62d6a8]">{status}</div>}
+      {!hasVideo && <p className="text-[12px] text-muted">영상을 올리면 사용할 수 있어요</p>}
+
+      <ol className="flex flex-col divide-y divide-line rounded-lg border border-line">
+        {calibPoints.length === 0 && <li className="px-3 py-3 text-[13px] text-muted">찍은 지점이 없어요 (4곳 필요)</li>}
+        {calibPoints.map((p, i) => (
+          <li key={p.id} className="flex h-10 items-center gap-3 px-3 text-[13px]">
+            <span className="w-4 tabular-nums text-muted">{i + 1}</span>
+            <span className="min-w-0 flex-1 truncate text-ink">{p.name}</span>
+            <span className="font-mono text-[12px] tabular-nums text-muted">
+              {p.img[0]}, {p.img[1]}
+            </span>
+            <button type="button" aria-label="지우기" onClick={() => removeCalibPoint(p.id)} className="icon-btn h-7 w-7">
+              <Trash2 size={16} strokeWidth={1.5} />
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-[12px] text-muted tabular-nums">
+          {keyframes.length > 0 ? `적용된 기준 장면 ${keyframes.length}개` : '아직 자동 인식만 사용 중'}
+        </span>
+        <div className="flex gap-2">
+          {calibPoints.length > 0 && (
+            <button type="button" onClick={clearCalibPoints} className="btn-ghost">
+              다시 찍기
+            </button>
+          )}
+          <button type="button" onClick={handleApply} disabled={calibPoints.length < 4} className="btn-primary">
+            {calibPoints.length < 4 ? `${4 - calibPoints.length}곳 더 필요` : '이 장면 기준으로 맞추기'}
+          </button>
+        </div>
+      </div>
+      {status && <p className="text-[13px] text-accent">{status}</p>}
     </div>
   );
 };

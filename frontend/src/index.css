@@ -2,9 +2,83 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  background: radial-gradient(1200px 700px at 50% -10%, #0b1424 0%, #04060d 60%);
-  color: #f3f6fb;
-  font-family: "Space Grotesk", "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
-  min-height: 100vh;
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-bg font-sans text-ink antialiased;
+    font-size: 14px;
+    line-height: 1.6;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  :focus-visible {
+    outline: 2px solid #62d6a8;
+    outline-offset: 2px;
+  }
+  input[type='number']::-webkit-inner-spin-button {
+    opacity: 0.4;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-2xl border border-line bg-card;
+  }
+  .panel-title {
+    @apply text-[15px] font-semibold text-ink;
+  }
+  .btn {
+    @apply inline-flex h-9 items-center justify-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply btn bg-ink text-[#141415] hover:bg-white;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
+  .btn-secondary {
+    @apply btn border border-line bg-raised text-ink hover:border-line-strong hover:bg-[#2a2a2d];
+  }
+  .btn-ghost {
+    @apply btn text-ink-2 hover:bg-raised hover:text-ink;
+  }
+  .btn-sm {
+    @apply h-8 px-3 text-[12px];
+  }
+  .icon-btn {
+    @apply inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 transition-colors duration-150 ease-out hover:bg-raised hover:text-ink;
+  }
+  .field {
+    @apply h-9 rounded-lg border border-line bg-sunk px-3 text-[13px] text-ink placeholder:text-muted transition-colors duration-150 ease-out focus:border-line-strong focus:outline-none;
+  }
+  .seg {
+    @apply inline-flex items-center gap-0.5 rounded-lg border border-line bg-sunk p-0.5;
+  }
+  .seg-btn {
+    @apply inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-ink-2 transition-colors duration-150 ease-out hover:text-ink;
+  }
+  .seg-btn[aria-pressed='true'] {
+    @apply bg-raised text-ink;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .chip {
+    @apply inline-flex h-7 items-center rounded-md border border-line px-2.5 text-[12px] text-ink-2 transition-colors duration-150 ease-out hover:text-ink;
+  }
+  .chip[aria-pressed='true'] {
+    @apply border-accent/40 bg-accent/10 text-accent;
+  }
+  .team-dot {
+    @apply inline-block h-2 w-2 shrink-0 rounded-full;
+  }
+  .label {
+    @apply text-[12px] text-muted;
+  }
+  .stat {
+    @apply text-[28px] font-medium leading-none tabular-nums text-ink;
+  }
 }

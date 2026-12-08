@@ -1,3 +1,4 @@
+import { ArrowLeftRight } from 'lucide-react';
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { POSITIONS } from '../data/positions';
@@ -14,6 +15,7 @@ export const RosterEditor: React.FC = () => {
   const teamPlayers = metrics?.teams?.[selectedTeam]?.player_avg_positions ?? [];
   const roster: any[] = projectState?.roster ?? [];
   const posKeys = Object.keys(POSITIONS);
+  const dir = projectState?.periods?.[0]?.home_attack_direction ?? 'ltr';
 
   const applyPatch = async (patch: Record<string, any>) => {
     if (!projectState) return;
@@ -75,8 +77,7 @@ export const RosterEditor: React.FC = () => {
 
   const toggleAttackDirection = async () => {
     if (!projectState) return;
-    const cur = projectState.periods?.[0]?.home_attack_direction ?? 'ltr';
-    const next = cur === 'ltr' ? 'rtl' : 'ltr';
+    const next = dir === 'ltr' ? 'rtl' : 'ltr';
     const nextPeriods = (
       projectState.periods ?? [{ period: 1, start_sec: 0, end_sec: 30, home_attack_direction: next }]
     ).map((p: any, i: number) => (i === 0 ? { ...p, home_attack_direction: next } : p));
@@ -84,67 +85,58 @@ export const RosterEditor: React.FC = () => {
   };
 
   return (
-    <div className="bg-[#0a101c] border border-[#1b2740] rounded-2xl p-4 text-xs flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-bold text-[#f3f6fb]">로스터 &amp; 트랙 ID 병합 ({selectedTeam.toUpperCase()})</h3>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleAttackDirection}
-            disabled={!projectState || saving}
-            className="px-2.5 py-1 rounded-lg bg-[#0e1626] border border-[#1b2740] text-[#62d6a8] hover:border-[#62d6a8] disabled:opacity-40"
-          >
-            공격 방향 전환 ({projectState?.periods?.[0]?.home_attack_direction ?? 'ltr'})
-          </button>
-          {saving && <span className="text-[#22e1ff]">재계산 중...</span>}
-        </div>
-      </div>
-
-      {/* Track ID Merge */}
-      <div className="flex flex-wrap items-center gap-2 bg-[#0e1626] border border-[#1b2740] rounded-xl p-2.5">
-        <span className="text-[#8f9bb3]">ID 병합:</span>
-        <input
-          value={mergeInto}
-          onChange={(e) => setMergeInto(e.target.value)}
-          placeholder="기준 ID (예: 101)"
-          className="w-28 px-2 py-1 rounded bg-[#0a101c] border border-[#1b2740]"
-        />
-        <span className="text-[#8f9bb3]">←</span>
-        <input
-          value={mergeFrom}
-          onChange={(e) => setMergeFrom(e.target.value)}
-          placeholder="병합할 ID들 (쉼표 구분)"
-          className="w-40 px-2 py-1 rounded bg-[#0a101c] border border-[#1b2740]"
-        />
-        <button
-          type="button"
-          onClick={handleMerge}
-          disabled={!projectState || saving}
-          className="px-3 py-1 rounded bg-[#22e1ff] text-[#062230] font-semibold disabled:opacity-40"
-        >
-          병합 + 재계산
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="text-[13px] text-ink-2">
+          홈 공격 방향: 영상 기준 <span className="text-ink">{dir === 'ltr' ? '왼쪽 → 오른쪽' : '오른쪽 → 왼쪽'}</span>
+        </span>
+        <button type="button" onClick={toggleAttackDirection} disabled={!projectState || saving} className="btn-secondary btn-sm">
+          <ArrowLeftRight size={16} strokeWidth={1.5} />
+          방향 바꾸기
         </button>
       </div>
 
-      {/* Player Table */}
-      <div className="overflow-x-auto max-h-64 overflow-y-auto">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="text-[#8f9bb3] border-b border-[#1b2740]">
-              <th className="py-1.5 pr-2">트랙</th>
-              <th className="py-1.5 pr-2">등번호</th>
-              <th className="py-1.5 pr-2">이름</th>
-              <th className="py-1.5 pr-2">자동 포지션</th>
-              <th className="py-1.5">수동 덮어쓰기</th>
+      <div className="flex flex-col gap-2 rounded-xl border border-line bg-sunk p-3">
+        <div className="text-[13px] text-ink">같은 선수 합치기</div>
+        <p className="text-[12px] text-muted">
+          선수가 가려지거나 화면 밖으로 나갔다 오면 다른 추적 번호가 붙을 수 있어요. 같은 사람이면 번호를 합쳐 주세요.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input value={mergeInto} onChange={(e) => setMergeInto(e.target.value)} placeholder="남길 번호 (예: 12)" className="field w-36" inputMode="numeric" />
+          <span className="text-muted">←</span>
+          <input value={mergeFrom} onChange={(e) => setMergeFrom(e.target.value)} placeholder="합칠 번호 (예: 31, 47)" className="field w-44" />
+          <button type="button" onClick={handleMerge} disabled={!projectState || saving || !mergeInto || !mergeFrom} className="btn-secondary">
+            합치기
+          </button>
+          {saving && <span className="text-[12px] text-ink-2">다시 계산하는 중</span>}
+        </div>
+      </div>
+
+      <div className="max-h-80 overflow-auto rounded-lg border border-line">
+        <table className="w-full border-collapse text-left text-[13px]">
+          <thead className="sticky top-0 bg-card">
+            <tr className="text-[12px] text-muted">
+              <th className="px-3 py-2 font-normal">추적 번호</th>
+              <th className="px-3 py-2 font-normal">등번호</th>
+              <th className="px-3 py-2 font-normal">이름</th>
+              <th className="px-3 py-2 font-normal">자동 포지션</th>
+              <th className="px-3 py-2 font-normal">직접 지정</th>
             </tr>
           </thead>
           <tbody>
+            {teamPlayers.length === 0 && (
+              <tr>
+                <td colSpan={5} className="px-3 py-4 text-muted">
+                  아직 선수가 없어요
+                </td>
+              </tr>
+            )}
             {teamPlayers.map((p: any) => {
               const rEntry = roster.find((r) => r.player_key === p.player_key);
               return (
-                <tr key={p.player_key} className="border-b border-[#1b2740]/50">
-                  <td className="py-1.5 pr-2 font-mono text-[#8f9bb3]">{p.track_ids?.join(',')}</td>
-                  <td className="py-1.5 pr-2">
+                <tr key={p.player_key} className="border-t border-line hover:bg-raised/40">
+                  <td className="px-3 py-1.5 font-mono text-[12px] tabular-nums text-ink-2">{p.track_ids?.join(', ')}</td>
+                  <td className="px-3 py-1.5">
                     <input
                       type="number"
                       min={0}
@@ -154,28 +146,31 @@ export const RosterEditor: React.FC = () => {
                         const v = e.target.value ? Number(e.target.value) : null;
                         if (v !== p.jersey_num) handleRosterChange(p.player_key, { number: v });
                       }}
-                      className="w-14 px-1.5 py-0.5 rounded bg-[#0e1626] border border-[#1b2740]"
+                      className="field h-8 w-16 tabular-nums"
+                      aria-label="등번호"
                     />
                   </td>
-                  <td className="py-1.5 pr-2">
+                  <td className="px-3 py-1.5">
                     <input
                       defaultValue={p.name ?? ''}
                       placeholder="이름"
                       onBlur={(e) => {
                         if (e.target.value !== (p.name ?? '')) handleRosterChange(p.player_key, { name: e.target.value });
                       }}
-                      className="w-24 px-1.5 py-0.5 rounded bg-[#0e1626] border border-[#1b2740]"
+                      className="field h-8 w-28"
+                      aria-label="이름"
                     />
                   </td>
-                  <td className="py-1.5 pr-2">
+                  <td className="px-3 py-1.5">
                     <PositionBadge position={p.primary_position} shares={p.position_shares} />
-                    {p.free_role && <span className="ml-1 text-[10px] text-[#ff5d8f]">프리롤</span>}
+                    {p.free_role && <span className="ml-2 text-[12px] text-ink-2">프리롤</span>}
                   </td>
-                  <td className="py-1.5">
+                  <td className="px-3 py-1.5">
                     <select
                       value={rEntry?.position_override ?? ''}
                       onChange={(e) => handleRosterChange(p.player_key, { position_override: e.target.value || null })}
-                      className="px-1.5 py-0.5 rounded bg-[#0e1626] border border-[#1b2740] text-[#f3f6fb]"
+                      className="field h-8"
+                      aria-label="포지션 직접 지정"
                     >
                       <option value="">자동</option>
                       {posKeys.map((pk) => (

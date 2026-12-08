@@ -19,6 +19,7 @@ from app.vision.ball import clean_and_interpolate_ball
 from app.vision.detectors.rtdetr import RTDETRDetector
 from app.vision.id_resolver import TrackSummary, propose_id_merges
 from app.vision.ocr.parseq import ParseqJerseyOCR, TrackJerseyVoter
+from app.vision.broadcast_camera import FrameObserver, apply_camera_model
 from app.vision.pitch_homography import HomographyPropagator, project_points
 from app.vision.team_classifier import TeamClassifier, extract_torso_lab
 from app.vision.trackers.bytetrack import ByteTrackAdapter
@@ -52,6 +53,10 @@ def process_video_sync(
     kfs = state.get("calibration", {}).get("keyframes", [])
     if kfs:
         homog.set_keyframes(kfs)
+
+    # Without user calibration, model the broadcast camera (pan/tilt/zoom) instead of mapping the
+    # whole frame onto the whole pitch; positions are recomputed from pixels after the pass.
+    observer = None if kfs else FrameObserver()
 
     team_clf = TeamClassifier()
     ocr = ParseqJerseyOCR()
@@ -120,6 +125,8 @@ def process_video_sync(
         dets = detector.detect(img)
         p_boxes = [(d.x1, d.y1, d.x2, d.y2) for d in dets if d.cls != "ball"]
         H, hq, _ = homog.step(t, img, p_boxes, scene_cut=is_cut)
+        if observer is not None:
+            observer.observe(t, img, p_boxes)
 
         tracked = tracker.update(dets)
 
@@ -210,6 +217,12 @@ def process_video_sync(
     if timestamps:
         _flush_chunk(chunk_idx)
 
+    camera_summary: dict[str, Any] | None = None
+    if observer is not None:
+        camera_summary = apply_camera_model(observer.observations, info["width"], info["height"], chunks_data)
+        if camera_summary is not None:
+            state.setdefault("calibration", {})["auto_camera"] = camera_summary
+
     # Late K-means fit if <24 samples were seen before 30s
     if not fitted:
         fitted = team_clf.fit()
@@ -275,6 +288,7 @@ def process_video_sync(
     return {
         "metrics": metrics,
         "needs_calibration_at": homog.flagged_timestamps,
+        "camera": camera_summary,
     }
 
 
