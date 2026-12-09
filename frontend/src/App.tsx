@@ -16,6 +16,7 @@ import { analyzeVideoInBrowser } from './engine/browserVision';
 import type { FormationName } from './engine/synthetic';
 import { useProjectStore } from './store/projectStore';
 import { BroadcastTimeline } from './components/BroadcastTimeline';
+import { ReportViewer } from './report/ReportViewer';
 import { mockBroadcastSource } from './engine/broadcastMock';
 import { serverBroadcastSource } from './engine/broadcastServer';
 
@@ -89,6 +90,18 @@ export const App: React.FC = () => {
   const [videoKind, setVideoKind] = useState<'clip' | 'broadcast'>('clip');
   const [broadcastJobId, setBroadcastJobId] = useState<string | null>(null);
   const lastYtRef = React.useRef<{ url: string; start: number; end: number } | null>(null);
+  /** studio (video analysis) or the report viewer; #report in the address opens the viewer directly */
+  const [appMode, setAppMode] = useState<'studio' | 'report'>(() => (typeof window !== 'undefined' && window.location.hash === '#report' ? 'report' : 'studio'));
+  useEffect(() => {
+    const onHash = () => setAppMode(window.location.hash === '#report' ? 'report' : 'studio');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const switchMode = (m: 'studio' | 'report') => {
+    setAppMode(m);
+    const url = `${window.location.pathname}${window.location.search}${m === 'report' ? '#report' : ''}`;
+    window.history.replaceState(null, '', url);
+  };
 
   // Restore the last project, or open the 4-4-2 example on the first visit
   useEffect(() => {
@@ -426,6 +439,16 @@ export const App: React.FC = () => {
           </div>
         </div>
 
+        <div className="seg" role="tablist" aria-label="화면 전환">
+          <button type="button" role="tab" className="seg-btn" aria-pressed={appMode === 'studio'} aria-selected={appMode === 'studio'} onClick={() => switchMode('studio')} data-testid="mode-studio">
+            분석 스튜디오
+          </button>
+          <button type="button" role="tab" className="seg-btn" aria-pressed={appMode === 'report'} aria-selected={appMode === 'report'} onClick={() => switchMode('report')} data-testid="mode-report">
+            전술 리포트 뷰어
+          </button>
+        </div>
+
+        {appMode === 'studio' && (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -489,7 +512,13 @@ export const App: React.FC = () => {
             <input type="file" accept=".mp4,.mov,.mkv,.avi,.webm,video/*" onChange={handleUpload} className="hidden" disabled={busy} />
           </label>
         </div>
+        )}
       </header>
+
+      {appMode === 'report' ? (
+        <ReportViewer />
+      ) : (
+      <>
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="분석 서버 설정">
@@ -750,6 +779,8 @@ export const App: React.FC = () => {
           {activeTab === 'roster' ? <RosterEditor /> : <CalibrationTool />}
         </section>
       </div>
+      </>
+      )}
     </div>
   );
 };
