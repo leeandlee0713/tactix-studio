@@ -1,0 +1,18 @@
+# TactiX overnight pipeline — CPU only (no CUDA), all free / open source.
+#   python -m pip install -r scripts/pipeline/requirements_cpu.txt
+# Linux only: install the small CPU build of PyTorch first (Windows/macOS pip already gives the CPU build):
+#   python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+yt-dlp
+opencv-python-headless
+ultralytics            # YOLOv8n weights + ONNX export + ByteTrack (AGPL-3.0: run on your own PC, never bundled into the app)
+onnxruntime
+rapidocr-onnxruntime
+scipy
+numpy
+scikit-learn
+# helpers the packages above need on a fresh PC
+onnx                   # one-time yolov8n.pt -> yolov8n.onnx export
+onnxslim               # simplifies the exported graph (faster on CPU)
+lap                    # linear assignment used by ByteTrack
+pyyaml
+imageio-ffmpeg         # bundled ffmpeg: merges YouTube video+audio and reads the crowd-noise track (no separate install)

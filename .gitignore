@@ -18,3 +18,8 @@ plugins_dev/*.onnx
 .DS_Store
 Thumbs.db
 *.egg-info/
+
+# TactiX overnight pipeline (scripts/pipeline)
+/work/
+/output/
+scripts/pipeline/models/

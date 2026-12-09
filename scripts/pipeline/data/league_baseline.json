@@ -1,0 +1,33 @@
+{
+  "schema": "tactix.league_baseline/1",
+  "_comment": "팀 템포 비교용 로컬 벤치마크. metrics의 mean/sd는 '3fps TV 중계 + YOLOv8n' 측정 척도에서 일반적인 1부 리그 팀을 가정한 초기 상수이고, prior_weight만큼의 가상 표본으로 취급됨. Stage 2가 실행될 때마다 분석한 경기의 양 팀 수치가 observations에 누적되어 기준이 점점 실측으로 바뀜. 초기 상수를 바꾸고 싶으면 mean/sd만 수정.",
+  "version": 1,
+  "metrics": {
+    "progression_speed_mps": {
+      "label_ko": "소유권당 전진 속도",
+      "unit": "m/s",
+      "mean": 1.1,
+      "sd": 0.45,
+      "prior_weight": 20,
+      "source": "초기 추정 상수 (공개 이벤트 데이터의 1부 리그 소유당 직진 속도 1~2 m/s 범위를 TV 커버리지 손실만큼 하향)"
+    },
+    "passes_per_min_possession": {
+      "label_ko": "소유 1분당 패스(추정)",
+      "unit": "회/분",
+      "mean": 7.0,
+      "sd": 2.5,
+      "prior_weight": 20,
+      "source": "초기 추정 상수 (실제 1부 리그 약 12~16회/분, 3fps·공 검출 누락으로 실측의 약 절반이 잡힌다고 가정)"
+    },
+    "transition_final_third_6s_rate": {
+      "label_ko": "볼 탈취 후 6초 내 파이널서드 진입률",
+      "unit": "비율(0~1)",
+      "mean": 0.16,
+      "sd": 0.08,
+      "prior_weight": 20,
+      "source": "초기 추정 상수 (공개 데이터의 빠른 역습 진입 비율 10~25% 범위)"
+    }
+  },
+  "observations": {},
+  "updated_at": "2026-12-09T11:14:55"
+}
