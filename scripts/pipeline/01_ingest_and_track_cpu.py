@@ -64,11 +64,13 @@ def ingest(args, work: Path) -> tuple[Path, dict]:
     }
     if ff:
         base_opts["ffmpeg_location"] = ff
-    if args.max_seconds:
+    sec = section(args)
+    if sec:
         from yt_dlp.utils import download_range_func
 
-        base_opts["download_ranges"] = download_range_func([], [[0, float(args.max_seconds) + 2]])
+        base_opts["download_ranges"] = download_range_func([], [[sec[0], sec[1] + 2]])
         base_opts["force_keyframes_at_cuts"] = True
+        base_opts["outtmpl"] = str(vids / f"%(id)s_{int(sec[0])}-{int(sec[1])}.%(ext)s")
 
     def attempt(extra):
         opts = dict(base_opts, **extra)
@@ -101,6 +103,28 @@ def ingest(args, work: Path) -> tuple[Path, dict]:
     raise RuntimeError(f"유튜브 다운로드 실패: {last}")
 
 
+def parse_clock(v) -> float | None:
+    """'1:02:30', '62:30', '3750' -> seconds."""
+    if v in (None, ""):
+        return None
+    parts = [float(x) for x in str(v).split(":")]
+    sec = 0.0
+    for x in parts:
+        sec = sec * 60 + x
+    return sec
+
+
+def section(args):
+    """[start, end] in source-video seconds when only part of the video is analysed, else None."""
+    a = parse_clock(args.start) or 0.0
+    b = parse_clock(args.end)
+    if args.max_seconds:
+        b = a + float(args.max_seconds) if b is None else min(b, a + float(args.max_seconds))
+    if a <= 0 and b is None:
+        return None
+    return [a, b if b is not None else 10 ** 6]
+
+
 TEAM_SPLIT = re.compile(r"\s+(?:vs\.?|v\.?|VS\.?|V\.?|대|against)\s+|\s+[-–—]\s+", re.I)
 SCORE_IN_TITLE = re.compile(r"^(.*?\D)\s*(\d{1,2})\s*[-–:]\s*(\d{1,2})\s*(\D.*)$")
 NOISE = re.compile(r"\[[^\]]*\]|\([^)]*\)|【[^】]*】|#\S+|\b(highlights?|full match|extended|live|하이라이트|풀경기|"
@@ -111,7 +135,7 @@ def parse_meta(meta: dict) -> dict:
     """Team names / score / competition / date from the video title (and description as backup)."""
     title = meta.get("title", "")
     out = {"home": "", "away": "", "title_score": None, "competition": "", "date": ""}
-    cleaned = re.split(r"\s*[|｜/]\s*", NOISE.sub(" ", title))
+    cleaned = re.split(r"\s*[|｜/ㅣ]\s*", NOISE.sub(" ", title))
     cands = sorted([c.strip() for c in cleaned if c.strip()], key=len, reverse=True)
     for c in cands + [title]:
         m = SCORE_IN_TITLE.match(c)
@@ -201,10 +225,11 @@ class Tracker:
 
 
 # ============================================================================ 3. broadcast graphics
-def overlay_setup(cap, n_frames: int, fps: float, duration: float) -> dict:
+def overlay_setup(cap, n_frames: int, fps: float, window) -> dict:
     """Persistent graphics (scoreboard, channel logo) = edges that never move across sampled frames."""
     acc, n = None, 0
-    for t in np.linspace(min(5.0, duration * 0.05), max(1.0, duration - 2), 60):
+    a, b = window
+    for t in np.linspace(a + min(5.0, (b - a) * 0.05), max(a + 1.0, b - 2), 60):
         cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
         ok, fr = cap.read()
         if not ok:
@@ -590,11 +615,12 @@ def process_chunk(ms: MatchState, idx: int, t0: float, t1: float, fps_v: float) 
 
 
 # ============================================================================ 6. setup (once per match)
-def calibrate_camera(video: Path, det: Detector, block: np.ndarray, duration: float) -> dict:
+def calibrate_camera(video: Path, det: Detector, block: np.ndarray, window) -> dict:
     """Pick the main-camera position (distance behind the near touchline, height) that best explains wide frames."""
     cap = cv2.VideoCapture(str(video))
     feats, embs = [], []
-    for t in np.linspace(min(3.0, duration * 0.1), max(1.0, duration - 1), 40):
+    a, b = window
+    for t in np.linspace(a + min(3.0, (b - a) * 0.1), max(a + 1.0, b - 1), 40):
         cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
         ok, fr = cap.read()
         if not ok:
@@ -765,13 +791,11 @@ def parse_scoreboard(reads) -> list[list]:
     return out
 
 
-def audio_rms(video: Path, max_seconds: float | None) -> list[float]:
+def audio_rms(video: Path, window) -> list[float]:
     ff = ffmpeg_exe()
     if not ff:
         return []
-    cmd = [ff, "-v", "error", "-i", str(video)]
-    if max_seconds:
-        cmd += ["-t", str(max_seconds)]
+    cmd = [ff, "-v", "error", "-ss", str(window[0]), "-i", str(video), "-t", str(window[1] - window[0])]
     cmd += ["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]
     try:
         raw = subprocess.run(cmd, capture_output=True, timeout=3600).stdout
@@ -906,7 +930,8 @@ def finalize(args, work: Path, match_id: str, video: Path, meta: dict, parsed: d
         "shots": shots, "frames": frames, "tracks": tracks,
         "scoreboard_reads": parse_scoreboard([x for c in chunks for x in c["scoreboard"]]),
         "scoreboard_raw": [x for c in chunks for x in c["scoreboard"]][:400],
-        "audio_rms_1s": audio_rms(video, args.max_seconds),
+        "audio_rms_1s": audio_rms(video, args.window),
+        "window_start_s": args.window[0], "source_offset_s": args.source_offset,
         "coverage": {
             "sampled_frames": len(frames), "main_wide_frames": len(wide),
             "main_wide_pct": r(100 * len(wide) / max(1, len(frames)), 1),
@@ -931,7 +956,9 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true", help="skip finished 5-minute chunks")
     ap.add_argument("--fps", type=float, default=3.0)
     ap.add_argument("--chunk-min", type=float, default=5.0)
-    ap.add_argument("--max-seconds", type=float, help="only the first N seconds (dry run)")
+    ap.add_argument("--max-seconds", type=float, help="only N seconds from --start (dry run)")
+    ap.add_argument("--start", help="analyse from this point of the video, e.g. 12:30 or 1:05:00 (skip pre-match)")
+    ap.add_argument("--end", help="analyse up to this point of the video, e.g. 2:10:00 (skip ceremonies)")
     ap.add_argument("--imgsz", type=int, default=960, help="ONNX input size (bigger = smaller players found, slower)")
     ap.add_argument("--cookies-browser", default="chrome", help="browser for the bot-check fallback ('' = off)")
     ap.add_argument("--min-green", type=float, default=0.30)
@@ -947,8 +974,11 @@ def main(argv=None):
     log("[1/4] 영상 준비")
     video, meta = ingest(args, work)
     match_id = args.match_id or (meta.get("video_id") or safe_id(Path(video).stem))
+    sec = section(args)
     if args.max_seconds:
         match_id += f"_t{int(args.max_seconds)}"
+    if sec and (sec[0] > 0 or args.end):
+        match_id += f"_s{int(sec[0])}"
     parsed = parse_meta(meta)
     dump_json(work / "meta" / f"{match_id}.json", dict(meta, parsed=parsed), indent=2)
     log(f"  match_id={match_id}  제목='{meta.get('title', '')[:80]}'  팀: {parsed['home'] or '?'} vs {parsed['away'] or '?'}")
@@ -960,8 +990,13 @@ def main(argv=None):
     camlib.configure(int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     nfr = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     duration = nfr / fps_v if nfr else float(meta.get("duration") or 0)
-    if args.max_seconds:
-        duration = min(duration, args.max_seconds)
+    # analysis window in this file's time; a URL section download already starts at the section start
+    src_offset = sec[0] if sec else 0.0
+    win_a = 0.0 if (args.url or not sec) else sec[0]
+    win_b = duration if not sec else min(duration, win_a + (sec[1] - sec[0]))
+    args.window = (win_a, win_b)
+    args.source_offset = src_offset if args.url else 0.0
+    duration = win_b
     log(f"  {cap.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f} {fps_v:.2f}fps, 분석 길이 {duration / 60:.1f}분")
 
     setup_path = work / "checkpoints" / f"{match_id}_setup.json"
@@ -970,8 +1005,8 @@ def main(argv=None):
     if args.resume and setup_path.exists():
         setup = load_json(setup_path)
     else:
-        ov = overlay_setup(cap, nfr, fps_v, duration)
-        cam = calibrate_camera(video, det, ov["block"], duration)
+        ov = overlay_setup(cap, nfr, fps_v, args.window)
+        cam = calibrate_camera(video, det, ov["block"], args.window)
         W = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
         H = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
         sb = ov["scoreboard_work"]
@@ -990,7 +1025,7 @@ def main(argv=None):
 
     log("[3/4] 5분 청크 단위 트래킹")
     T = args.chunk_min * 60
-    n_chunks = max(1, math.ceil(duration / T))
+    n_chunks = max(1, math.ceil((win_b - win_a) / T))
     chunks = []
     for k in range(n_chunks):
         cp = work / "checkpoints" / f"{match_id}_chunk_{k}.json"
@@ -1003,7 +1038,7 @@ def main(argv=None):
                     continue
             except Exception:
                 pass
-        t0, t1 = k * T, min(duration, (k + 1) * T)
+        t0, t1 = win_a + k * T, min(win_b, win_a + (k + 1) * T)
         tic = time.time()
         c = process_chunk(ms, k, t0, t1, fps_v)
         dump_json(cp, c)

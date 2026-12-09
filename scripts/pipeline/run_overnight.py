@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--urls-file", help="text file, one URL per line (# comments allowed)")
     ap.add_argument("--workdir", default=str(ROOT / "work"))
     ap.add_argument("--test-seconds", type=float, help="only the first N seconds of each video (dry run)")
+    ap.add_argument("--start", help="same start for every video, e.g. 15:00 (or per line in --urls-file: URL start end)")
+    ap.add_argument("--end", help="same end for every video, e.g. 1:55:00")
     ap.add_argument("--fps", type=float, default=3.0)
     ap.add_argument("--imgsz", type=int, default=960)
     ap.add_argument("--focus-team", help="analysed team name (default: the team common to every title)")
@@ -56,7 +58,7 @@ def main():
         for line in Path(args.urls_file).read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#"):
-                items.append(line)
+                items.append(line)  # "URL [start] [end]" per line
     if not items:
         ap.error("URL을 1개 이상 넣어 주세요.")
     if len(items) > 5:
@@ -80,14 +82,22 @@ def main():
     results = []
     t_all = time.time()
     try:
-        for i, item in enumerate(items, 1):
-            say(f"=== 경기 {i}/{len(items)}: {item}")
-            is_file = Path(item).exists()
+        for i, line in enumerate(items, 1):
+            say(f"=== 경기 {i}/{len(items)}: {line}")
+            parts = line.split()
+            is_file = Path(line).exists()
+            item = line if is_file else parts[0]
+            start = (parts[1] if len(parts) > 1 and not is_file else None) or args.start
+            end = (parts[2] if len(parts) > 2 and not is_file else None) or args.end
             cmd = [sys.executable, str(HERE / "01_ingest_and_track_cpu.py"), "--video" if is_file else "--url", item,
                    "--resume", "--workdir", str(work), "--fps", str(args.fps), "--imgsz", str(args.imgsz),
                    "--cookies-browser", args.cookies_browser]
             if args.test_seconds:
                 cmd += ["--max-seconds", str(args.test_seconds)]
+            if start:
+                cmd += ["--start", str(start)]
+            if end:
+                cmd += ["--end", str(end)]
             match_log = logs / f"stage1_{stamp}_{i}.log"
             tic = time.time()
             try:

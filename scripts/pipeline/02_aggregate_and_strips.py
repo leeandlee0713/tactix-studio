@@ -103,6 +103,7 @@ class Timeline:
         self.dt = 1.0 / float(m.get("sample_fps", 3.0))
         tracks = m["tracks"]
         c2t = m.get("cluster_to_team", {})
+        w0 = float(m.get("window_start_s", 0.0))
         chunk_s = float(m.get("chunk_seconds", 300))
         ids = m.get("chunk_ids", [0])
         dirs = m["attack_dir"].get(side, [1] * len(ids))
@@ -110,7 +111,7 @@ class Timeline:
         for f in m["frames"]:
             if f.get("ty") != "MAIN_WIDE":
                 continue
-            ci = min(len(dirs) - 1, max(0, int(f["t"] // chunk_s)))
+            ci = min(len(dirs) - 1, max(0, int((f["t"] - w0) // chunk_s)))
             flip = dirs[ci] == -1 if ci < len(dirs) else False
 
             def tf(x, y, flip=flip):
@@ -517,7 +518,7 @@ def detect_goals(tl, m):
         sm = np.convolve(z, np.ones(3) / 3, mode="same")
         for i in range(2, len(sm) - 2):
             if sm[i] >= 2.5 and sm[i] == sm[max(0, i - 15):i + 16].max():
-                peaks.append((float(i), float(sm[i])))
+                peaks.append((float(i) + float(m.get("window_start_s", 0.0)), float(sm[i])))
     for g in goals:
         cands = [p for p in peaks if g["t_scoreboard"] - 90 <= p[0] <= g["t_scoreboard"] - 3]
         if cands:

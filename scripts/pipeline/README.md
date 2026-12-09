@@ -39,6 +39,9 @@ python scripts/pipeline/run_overnight.py "URL1" --focus-team "토트넘"   # 분
 - 한 경기가 실패해도 `work/logs/`에 남기고 다음 경기로 넘어갑니다.
 - 유튜브가 봇 차단을 하면 자동으로 `--cookies-from-browser chrome`으로 다시 시도합니다(크롬에서 유튜브 로그인 상태면 통과).
 - 로컬 MP4 경로를 URL 자리에 넣어도 됩니다.
+- 라이브 다시보기처럼 경기 전·후 화면이 긴 영상은 경기 구간만 지정하면 시간이 크게 줄어듭니다:
+  `python scripts/pipeline/run_overnight.py "URL" --start 12:30 --end 2:05:00 --focus-team "충남신평고"`
+  (`--urls-file`에서는 한 줄에 `URL 시작 끝`). 더 빨리 끝내려면 `--fps 2`.
 
 ## 4. 아침: Claude Code로 마무리
 
