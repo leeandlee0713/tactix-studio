@@ -1,0 +1,11 @@
+{
+  "_comment": "Standard outfield templates for the report's nearest-formation matcher (scripts/analyze_local.py and the report viewer). Team frame in metres: x = 0 own goal line .. 105, the team attacks +x; y = 0 the team's left touchline .. 68. 10 outfield slots each, ordered back to front, left to right. The matcher compares shapes after removing the team centroid and scaling to the same spread, so only the relative arrangement matters.",
+  "4-4-2":   [["LB",24,8],["LCB",22,24],["RCB",22,44],["RB",24,60],["LM",45,9],["LCM",43,26],["RCM",43,42],["RM",45,59],["LST",68,26],["RST",68,42]],
+  "4-3-3":   [["LB",24,8],["LCB",22,24],["RCB",22,44],["RB",24,60],["LCM",44,20],["CM",42,34],["RCM",44,48],["LW",66,10],["ST",70,34],["RW",66,58]],
+  "4-2-3-1": [["LB",22,8],["LCB",20,24],["RCB",20,44],["RB",22,60],["LDM",37,25],["RDM",37,43],["LAM",55,11],["CAM",55,34],["RAM",55,57],["ST",73,34]],
+  "3-4-2-1": [["LCB",21,20],["CB",20,34],["RCB",21,48],["LWB",42,7],["LCM",39,26],["RCM",39,42],["RWB",42,61],["LAM",58,24],["RAM",58,44],["ST",72,34]],
+  "3-2-5":   [["LCB",22,18],["CB",20,34],["RCB",22,50],["LDM",38,26],["RDM",38,42],["LW",64,5],["LAM",62,21],["ST",68,34],["RAM",62,47],["RW",64,63]],
+  "5-4-1":   [["LWB",24,6],["LCB",20,20],["CB",19,34],["RCB",20,48],["RWB",24,62],["LM",40,10],["LCM",39,27],["RCM",39,41],["RM",40,58],["ST",62,34]],
+  "5-3-2":   [["LWB",25,6],["LCB",20,20],["CB",19,34],["RCB",20,48],["RWB",25,62],["LCM",40,20],["CM",38,34],["RCM",40,48],["LST",62,27],["RST",62,41]],
+  "4-1-4-1": [["LB",23,8],["LCB",21,24],["RCB",21,44],["RB",23,60],["DM",34,34],["LM",48,9],["LCM",47,25],["RCM",47,43],["RM",48,59],["ST",68,34]]
+}

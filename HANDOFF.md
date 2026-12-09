@@ -11,6 +11,8 @@
 - [x] **WU-5**: Phase 3 90분 스트리밍 벤치마크(`tests/unit/test_perf_90min.py`), Tauri/PyInstaller 패키징 스캐폴드(`tactix_backend.spec`, `tauri.conf.json`, `scripts/build_{windows,macos}`), 전체 라이선스 게이트 & `THIRD_PARTY.md`
 - [x] **WU-6**: 방송 카메라 모델(팬·틸트·줌 추정)로 위치 계산 교체(브라우저 `engine/camera.ts`·`engine/visionCore.ts`, 서버 `vision/broadcast_camera.py`), 폴백 검출기 흰 유니폼 분할 수정, 원클릭 서버 설치(`scripts/setup_backend.ps1`, `start_backend.{bat,ps1,sh}`), unslop 디자인·용어 정리, 가로 작전판 기본
 
+- [x] **WU-7**: 무료 전술 리포트 파이프라인. `scripts/analyze_local.py`(유튜브/MP4 → `raw_analysis.json`, 로컬·Colab), `backend/app/report/`(국면·구역 태깅, 13종 평균 배치, 8개 포메이션 헝가리안 매칭, 8~12초 에피소드 군집), LLM 템플릿·병합·검증(`scripts/llm_prompt_template.md`, `validate_report.py`), 프론트 [전술 리포트 뷰어] 탭(`src/report/`, `#report`), 스키마 `shared/schemas/tactix_report.schema.json`, 안내 `docs/LOCAL_REPORT.md`
+
 ## [완료된 WU]
 - **WU-0 ~ WU-5 전체 구현 및 자동화 검증 게이트 통과 완료 (2026-12-08)**
 
@@ -39,7 +41,13 @@
    - 백엔드 `pytest --ignore=tests/unit/test_perf_90min.py`: 22 passed (신규 `test_broadcast_camera.py` 3건 포함)
    - 프론트 `typecheck`·`vitest`(8건, 가로 작전판 좌표 테스트 추가)·`build` 통과
 
+6. **WU-7 전술 리포트 (2026-12-09)**:
+   - 백엔드 `pytest --ignore=tests/unit/test_perf_90min.py`: 60 passed (신규 `test_report.py` 16건: 8개 포메이션 매칭, 국면별 배치 3-2-5/4-1-4-1, 9개 패턴 카테고리, 숫자 변조 검출)
+   - 프론트 typecheck·vitest 26건·build 통과, e2e `report_viewer.cjs` 14건·`v3_demo.cjs` 통과
+   - 실영상: TEST.mp4(전술캠 113초) 약 79초에 끝까지 동작. 중계 클립(308초)은 기존 중계 파이프라인의 카메라 보정이 코너 일부(시야 약 407 m²)로 계산돼 위치가 틀림 → 리포트 meta.notes와 CLI에 "주의" 경고로 표시
+
 ## [다음 WU / 사용자 후속 작업]
+- **중계 카메라 보정 실패 개선**: 실제 중계 클립에서 시야가 경기장 일부로만 잡히는 문제(`app.broadcast` 카메라 정합). 리포트는 경고만 표시함.
 - **실제 중계 영상으로 카메라 모델 검증**: 합성 클립만으로 검증됨. 실영상(조명·광고판·그림자)에서 터치라인 검출률(`analysisSummary.touchlineRatio`)이 낮으면 "위치 맞추기" 4점 보정으로 보완.
 - **실제 중계 영상 CV 평가 (SPEC 9 Phase 1)**: `backend/tests/cv_eval/`에 사용자가 준비한 5분 평가 클립과 30초 간격 수동 라벨(박스·팀·피치 4점)을 배치하면 실영상 재투영 오차·재현율·OCR 커버리지 측정을 바로 수행할 수 있습니다.
 - **커스텀 ONNX 가중치 사용 시 Windows 참고**: 현재 호스트에 `C:\Windows\System32\vcruntime140_1.dll`이 없어 `onnxruntime` CAPI 로드 시 Microsoft Visual C++ 2015–2022 Redistributable (x64) 설치가 필요합니다(가중치 파일이 없는 기본 상태에서는 OpenCV 폴백으로 정상 동작).
