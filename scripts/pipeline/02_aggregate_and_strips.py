@@ -684,6 +684,40 @@ def update_baseline(base, per_match_values: dict):
 
 
 # ============================================================================ items 6 & 7
+def load_lineup(path, team_name):
+    """Optional starting XI {"teams": {name: {"formation": "4-3-3", "players": [{"no", "name", "slot"}], "bench": [...]}}}."""
+    if not path:
+        return None, None
+    data = load_json(Path(path))
+    teams = data.get("teams", {})
+    key = next((k for k in teams if norm_name(k) and (norm_name(k) in norm_name(team_name) or norm_name(team_name) in norm_name(k))), None)
+    return data, (teams.get(key) if key else None)
+
+
+def lineup_slot_map(team_shape, lineup) -> dict:
+    """Detected slot label -> starting-XI player, matching the observed average shape to the lineup formation."""
+    from scipy.optimize import linear_sum_assignment
+
+    if not lineup or not team_shape or team_shape.get("insufficient"):
+        return {}
+    form = FORMATIONS.get(lineup.get("formation", ""), FORMATIONS["4-3-3"])
+    by_slot = {p.get("slot"): p for p in lineup.get("players", [])}
+    obs = np.array([[s["x"] * PITCH_L / 100, s["y"] * PITCH_W / 100] for s in team_shape["slots"]])
+    tpl = np.array([[x, y] for _, x, y in form])
+    obs = (obs - obs.mean(0)) / (obs.std(0) + 1e-6)
+    tpl = (tpl - tpl.mean(0)) / (tpl.std(0) + 1e-6)
+    ri, ci = linear_sum_assignment(np.linalg.norm(obs[:, None] - tpl[None], axis=2))
+    out = {}
+    for a, b in zip(ri, ci):
+        pl = by_slot.get(form[b][0])
+        if pl:
+            out[team_shape["slots"][a]["slot"]] = pl
+    gk = by_slot.get("GK")
+    if gk:
+        out["GK"] = gk
+    return out
+
+
 def identities(tls, slot_votes, team_shape):
     """track -> identity key: '#N' when the jersey OCR is confident (>=0.7), else 'SLOT:<label>'."""
     ident = {}
@@ -931,6 +965,7 @@ def main(argv=None):
     ap.add_argument("--top-n", type=int, default=3)
     ap.add_argument("--min-observed", type=int, default=16)
     ap.add_argument("--no-baseline-update", action="store_true")
+    ap.add_argument("--lineup", help="optional starting-XI JSON (names for slots when shirt numbers are unreadable)")
     args = ap.parse_args(argv)
 
     work = Path(args.workdir).resolve()
@@ -989,9 +1024,28 @@ def main(argv=None):
         v["samples_ok"] = bool(rel.get(k))
     log("6) 공격 핵심 선수")
     ident = identities(tls, slot_votes, shapes.get("attack"))
+    team_label = next(iter(tmap["matches"].values()))["team_name"] if tmap["matches"] else ""
+    lineup_all, lineup = load_lineup(args.lineup, args.focus_team or tmap.get("focus_team") or team_label)
+    smap = lineup_slot_map(shapes.get("attack"), lineup)
+    by_no = {p["no"]: p for p in (lineup or {}).get("players", []) + (lineup or {}).get("bench", [])}
+    for v in ident.values():
+        guess = None
+        if v["key"].startswith("#"):
+            pl = by_no.get(int(v["key"][1:]))
+            guess = {"no": pl["no"], "name": pl["name"], "basis": "jersey_ocr"} if pl else None
+        elif v["slot"] in smap:
+            pl = smap[v["slot"]]
+            guess = {"no": pl["no"], "name": pl["name"], "basis": "lineup_slot (starting XI position, subs not tracked)"}
+        v["lineup_guess"] = guess
     kp = key_players(tls, ident, work, strips_dir)
+    for e in kp:
+        g = next((v["lineup_guess"] for v in ident.values() if v["key"] == e["identity"] and v.get("lineup_guess")), None)
+        e["lineup_guess"] = g
     log("7) 드리블 돌파·경합 회복 후보")
     dribs, duels = dribbles_and_duels(tls, ident, strips_dir, grab)
+    for d in dribs + duels:
+        tid = d.get("carrier_track", d.get("focus_track"))
+        d["lineup_guess"] = ident.get((d["match_id"], tid), {}).get("lineup_guess")
     checks = [team_id_check(tl.m, tl.side, work, strips_dir) for tl in tls]
     grab.close()
 
@@ -1021,6 +1075,7 @@ def main(argv=None):
                         "_note": "baseline = scripts/pipeline/data/league_baseline.json (초기 상수 + 분석할 때마다 누적). "
                                  "percentile 은 정규분포 가정, top_pct = 상위 N%."},
         "item6_key_players": kp,
+        "lineups": lineup_all, "lineup_slot_map": {k: f"#{v['no']} {v['name']}" for k, v in smap.items()},
         "item7_dribble_candidates": dribs,
         "item7_duel_candidates": duels,
         "strength_signals": strength_signals(zones, shapes, bm, kp, dribs, duels, goals),

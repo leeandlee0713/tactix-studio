@@ -51,6 +51,8 @@ def main():
     ap.add_argument("--top-n", type=int, default=3)
     ap.add_argument("--cookies-browser", default="chrome")
     ap.add_argument("--skip-stage2", action="store_true")
+    ap.add_argument("--final-score", help="known final score HOME-AWAY, e.g. 2-1")
+    ap.add_argument("--lineup", help="optional starting-XI JSON (see README)")
     args = ap.parse_args()
 
     items = list(args.urls)
@@ -94,6 +96,8 @@ def main():
                    "--cookies-browser", args.cookies_browser]
             if args.test_seconds:
                 cmd += ["--max-seconds", str(args.test_seconds)]
+            if args.final_score:
+                cmd += ["--final-score", args.final_score]
             if start:
                 cmd += ["--start", str(start)]
             if end:
@@ -126,6 +130,8 @@ def main():
                        "--top-n", str(args.top_n)]
                 if args.focus_team:
                     cmd += ["--focus-team", args.focus_team]
+                if args.lineup:
+                    cmd += ["--lineup", args.lineup]
                 rc = subprocess.run(cmd, env=env).returncode
                 say(f"    Stage 2 {'성공' if rc == 0 else f'실패 (코드 {rc})'}")
             else:

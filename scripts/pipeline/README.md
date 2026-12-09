@@ -42,6 +42,8 @@ python scripts/pipeline/run_overnight.py "URL1" --focus-team "토트넘"   # 분
 - 라이브 다시보기처럼 경기 전·후 화면이 긴 영상은 경기 구간만 지정하면 시간이 크게 줄어듭니다:
   `python scripts/pipeline/run_overnight.py "URL" --start 12:30 --end 2:05:00 --focus-team "충남신평고"`
   (`--urls-file`에서는 한 줄에 `URL 시작 끝`). 더 빨리 끝내려면 `--fps 2`.
+- 전·후반을 따로 적으면(같은 URL 두 줄) 두 구간을 합쳐 한 경기로 집계하고, 경기 중 다시 보여 주는 하이라이트(같은 장면 반복)는 자동으로 빠집니다.
+- 알고 있으면 넣으세요: `--final-score 2-1`(홈-원정, 골 탐지 상한), `--lineup lineup.json`(선발 명단: 등번호를 못 읽은 선수를 위치로 이름 추정).
 
 ## 4. 아침: Claude Code로 마무리
 

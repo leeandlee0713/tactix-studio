@@ -809,6 +809,84 @@ def audio_rms(video: Path, window) -> list[float]:
     return [r(v, 1) for v in np.sqrt((a ** 2).mean(1))]
 
 
+def _sig(f):
+    """Signature of a wide frame: camera view + where the players stand on the screen."""
+    cam = f.get("cam")
+    pts = [((p[3] + p[5]) / 2, p[6]) for p in f.get("p", []) if p[7] >= 0.35]
+    if not cam or len(pts) < 6:
+        return None
+    return (round(cam[0]), round(cam[2])), np.array(pts, float)
+
+
+def _same_picture(a, b, tol=9.0) -> bool:
+    if abs(len(a) - len(b)) > max(3, 0.3 * len(a)):
+        return False
+    d = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2)
+    return (d.min(1) <= tol).mean() >= 0.7 and (d.min(0) <= tol).mean() >= 0.7
+
+
+def earlier_frames(work: Path, match_id: str, meta: dict) -> list[dict]:
+    """Wide frames already analysed from the same source video (e.g. the first half when this is the second)."""
+    vid = meta.get("video_id")
+    out = []
+    if not vid:
+        return out
+    for p in work.glob(f"match_raw_{vid}*.json"):
+        if p.name == f"match_raw_{match_id}.json":
+            continue
+        try:
+            m = load_json(p)
+        except Exception:
+            continue
+        off = float(m.get("source_offset_s", 0.0))
+        for f in m.get("frames", []):
+            if f.get("ty") == "MAIN_WIDE" and f.get("p"):
+                out.append(dict(f, t=-1e6 + f["t"] + off))  # always "earlier"
+    return out
+
+
+def mark_repeated_footage(frames, earlier=(), min_gap=15.0) -> dict:
+    """Live streams re-show earlier attacks in the same wide angle (no wipe, no camera change). Such a frame
+    reproduces an earlier frame's camera view AND the screen positions of its players. Returns {t: t_original}."""
+    index = defaultdict(list)
+    for f in earlier:
+        sg = _sig(f)
+        if sg:
+            index[sg[0]].append((f["t"], sg[1]))
+    hits = {}
+    for f in frames:
+        if f.get("ty") != "MAIN_WIDE":
+            continue
+        sg = _sig(f)
+        if not sg:
+            continue
+        (pan, fov), pts = sg
+        found = None
+        for dp in (-1, 0, 1):
+            for df in (-1, 0, 1):
+                for t0, q in index.get((pan + dp, fov + df), []):
+                    if f["t"] - t0 >= min_gap and _same_picture(pts, q):
+                        found = t0
+                        break
+                if found is not None:
+                    break
+            if found is not None:
+                break
+        if found is not None:
+            hits[f["t"]] = round(found, 2)
+        index[(pan, fov)].append((f["t"], pts))
+    # a replay is a run: fill single gaps, drop isolated hits
+    ts = [f["t"] for f in frames if f.get("ty") == "MAIN_WIDE"]
+    keep = {}
+    for i, t in enumerate(ts):
+        near = sum(1 for j in range(max(0, i - 2), min(len(ts), i + 3)) if ts[j] in hits)
+        if t in hits and near >= 2:
+            keep[t] = hits[t]
+        elif t not in hits and 0 < i < len(ts) - 1 and ts[i - 1] in hits and ts[i + 1] in hits:
+            keep[t] = hits[ts[i - 1]]
+    return keep
+
+
 def finalize(args, work: Path, match_id: str, video: Path, meta: dict, parsed: dict, setup: dict, chunks: list[dict],
              duration: float) -> dict:
 
@@ -830,6 +908,14 @@ def finalize(args, work: Path, match_id: str, video: Path, meta: dict, parsed: d
     for f in frames:
         if f["s"] in replay and f["ty"] == "MAIN_WIDE":
             f["ty"] = "REPLAY"
+            f.pop("p", None)
+            f.pop("b", None)
+    # ---- re-broadcast highlights inside the live feed: the same wide picture shown again later
+    dup = mark_repeated_footage(frames, earlier_frames(work, match_id, meta))
+    for f in frames:
+        if f.get("ty") == "MAIN_WIDE" and f["t"] in dup:
+            f["ty"] = "REPLAY_DUP"
+            f["dup_of"] = dup[f["t"]]
             f.pop("p", None)
             f.pop("b", None)
     # ---- teams: per-detection kit labels from the setup kit model (robust to tracker ID switches)
@@ -935,6 +1021,7 @@ def finalize(args, work: Path, match_id: str, video: Path, meta: dict, parsed: d
         "coverage": {
             "sampled_frames": len(frames), "main_wide_frames": len(wide),
             "main_wide_pct": r(100 * len(wide) / max(1, len(frames)), 1),
+            "repeated_footage_frames": sum(1 for f in frames if f.get("ty") == "REPLAY_DUP"),
             "avg_observed_players": r(float(np.mean(obs)) if obs else 0.0, 1),
             "frames_ge16_observed": int(sum(1 for o in obs if o >= 16)),
             "ball_detected_pct_in_wide": r(100 * sum(1 for f in wide if "b" in f) / max(1, len(wide)), 1),
@@ -967,6 +1054,7 @@ def main(argv=None):
     ap.add_argument("--ocr-min-sharp", type=float, default=60.0)
     ap.add_argument("--ocr-budget", type=int, default=350, help="max jersey OCR calls per chunk")
     ap.add_argument("--home-color", choices=["A", "B"], help="force colour cluster A/B as HOME (normally automatic)")
+    ap.add_argument("--final-score", help="known final score HOME-AWAY, e.g. 2-1 (caps goal detection)")
     args = ap.parse_args(argv)
 
     work = Path(args.workdir).resolve()
@@ -980,6 +1068,10 @@ def main(argv=None):
     if sec and (sec[0] > 0 or args.end):
         match_id += f"_s{int(sec[0])}"
     parsed = parse_meta(meta)
+    if args.final_score:
+        a, b = [int(x) for x in re.findall(r"\d+", args.final_score)[:2]]
+        parsed["title_score"] = [a, b]
+        parsed["final_score_source"] = "user"
     dump_json(work / "meta" / f"{match_id}.json", dict(meta, parsed=parsed), indent=2)
     log(f"  match_id={match_id}  제목='{meta.get('title', '')[:80]}'  팀: {parsed['home'] or '?'} vs {parsed['away'] or '?'}")
 
