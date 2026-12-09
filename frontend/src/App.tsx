@@ -15,12 +15,16 @@ import { VideoWorkspace } from './components/VideoWorkspace';
 import { analyzeVideoInBrowser } from './engine/browserVision';
 import type { FormationName } from './engine/synthetic';
 import { useProjectStore } from './store/projectStore';
+import { BroadcastTimeline } from './components/BroadcastTimeline';
+import { mockBroadcastSource } from './engine/broadcastMock';
+import { serverBroadcastSource } from './engine/broadcastServer';
 
 const STAGE_LABEL: Record<string, string> = {
   queued: '대기 중',
   ingest: '영상 받는 중',
   downloading: '영상 받는 중',
   decoding: '영상 여는 중',
+  shots: '화면 종류 나누는 중',
   detection: '장면 읽는 중',
   tracking: '선수 따라가는 중',
   camera: '카메라 움직임 맞추는 중',
@@ -65,6 +69,8 @@ export const App: React.FC = () => {
     serializeProjectState,
     restoreProjectState,
     setTeamPrompt,
+    broadcast,
+    loadBroadcast,
   } = useProjectStore();
 
   const [ytUrl, setYtUrl] = useState('');
@@ -79,6 +85,9 @@ export const App: React.FC = () => {
   const [connTestMsg, setConnTestMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ytCapture, setYtCapture] = useState<{ url: string; start: number; end: number } | null>(null);
+  /** what the next upload / link is: a short clip (tactical camera) or a full TV broadcast */
+  const [videoKind, setVideoKind] = useState<'clip' | 'broadcast'>('clip');
+  const [broadcastJobId, setBroadcastJobId] = useState<string | null>(null);
   const lastYtRef = React.useRef<{ url: string; start: number; end: number } | null>(null);
 
   // Restore the last project, or open the 4-4-2 example on the first visit
@@ -87,7 +96,13 @@ export const App: React.FC = () => {
     try {
       const saved = localStorage.getItem('tactix_last_project_state');
       if (saved) {
-        const parsed = restoreProjectState(saved);
+        const parsed = JSON.parse(saved);
+        if (parsed?.source?.dataset === 'broadcast-sample') {
+          void loadBroadcast(mockBroadcastSource(), { videoUrl: null });
+          setNotice({ text: '지난 작업을 다시 열었어요 (중계화면 예시 경기)' });
+          return;
+        }
+        restoreProjectState(saved);
         if (parsed?.source?.dataset?.startsWith('demo-')) {
           setNotice({ text: `지난 작업을 다시 열었어요 (예시 경기 ${parsed.source.dataset.replace('demo-', '')})` });
           return;
@@ -97,7 +112,7 @@ export const App: React.FC = () => {
       // ignore invalid storage
     }
     loadDemoLocal('4-4-2');
-  }, [projectState, restoreProjectState, loadDemoLocal]);
+  }, [projectState, restoreProjectState, loadDemoLocal, loadBroadcast]);
 
   // Find an analysis server on load and keep looking in the background. A server that is in use
   // stays in use while it answers, so a running job never jumps to another server.
@@ -221,10 +236,71 @@ export const App: React.FC = () => {
     setNotice({ text: `샘플 경기(우리팀 ${demoForm})를 불러왔어요. 실제 영상이 아닌 연습용 움직임이에요.` });
   };
 
+  // 90-minute broadcast sample: chunks are generated in the browser 5 minutes at a time
+  const handleLoadBroadcastSample = async () => {
+    await loadBroadcast(mockBroadcastSource(), { videoUrl: null });
+    setAnalysisSummary(null);
+    setNotice({ text: '중계화면 예시 경기(95분)를 불러왔어요. 가상 데이터이고, 화면 밖 선수는 추론 위치로 반투명하게 표시돼요.' });
+  };
+
+  // 90-minute broadcast on the analysis server: start playback as soon as the first 5 minutes are ready
+  const startBroadcastJob = async (src: { file?: File; youtubeUrl?: string }) => {
+    if (!useProjectStore.getState().backendUrl) {
+      setNotice({
+        text: '90분 중계화면 분석은 분석 서버에서 돌아가요. 내 컴퓨터에서 start_backend.bat을 실행하면 자동으로 연결돼요. 화면 구성은 샘플 불러오기의 중계화면 예시로 먼저 볼 수 있어요.',
+        tone: 'warn',
+      });
+      return;
+    }
+    setNotice({ text: src.file ? '분석 서버로 중계 영상을 보내는 중 (큰 파일은 몇 분 걸려요)' : '분석 서버에 유튜브 링크를 보내는 중' });
+    let res: { job_id: string };
+    try {
+      res = await api.analyzeBroadcast(src, { mode: 'broadcast_90m' });
+    } catch (err: any) {
+      setNotice({ text: friendlyJobError(String(err?.message ?? err)), tone: 'error' });
+      return;
+    }
+    const id = res.job_id;
+    setBroadcastJobId(id);
+    setJobStatus({ stage: 'decoding', progress: 0.01, message: '중계 영상 분석 시작' });
+    let loaded = false;
+    const videoUrl = src.file ? URL.createObjectURL(src.file) : null;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.broadcastStatus(id);
+        const eta = st.eta_sec > 60 ? ` · 남은 시간 약 ${Math.round(st.eta_sec / 60)}분` : '';
+        if (!['done', 'error', 'cancelled'].includes(st.stage)) setJobStatus({ stage: st.stage, progress: st.progress, message: `${st.message ?? ''}${eta}` });
+        if (!loaded && st.chunks_ready >= 1) {
+          loaded = true;
+          await loadBroadcast(serverBroadcastSource(id), { videoUrl });
+          setNotice({ text: '앞부분 분석이 끝나 바로 볼 수 있어요. 나머지는 분석되는 대로 이어서 열려요.' });
+        }
+        if (st.stage === 'done') {
+          window.clearInterval(timer);
+          setBroadcastJobId(null);
+          setJobStatus({ stage: 'done', progress: 1, message: '분석 완료' });
+          if (!loaded) await loadBroadcast(serverBroadcastSource(id), { videoUrl });
+          setNotice({ text: '중계 영상 전체 분석이 끝났어요. 반투명 점선 선수는 화면 밖이라 추론한 위치예요.' });
+        } else if (st.stage === 'error' || st.stage === 'cancelled') {
+          window.clearInterval(timer);
+          setBroadcastJobId(null);
+          setJobStatus(null);
+          setNotice({ text: st.stage === 'cancelled' ? '분석을 취소했어요' : friendlyJobError(st.message || st.error || ''), tone: st.stage === 'cancelled' ? undefined : 'error' });
+        }
+      } catch {
+        // retry on the next tick
+      }
+    }, 3000);
+  };
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (videoKind === 'broadcast') {
+      await startBroadcastJob({ file });
+      return;
+    }
     if (backendUrl) {
       setNotice({ text: '분석 서버로 영상을 보내는 중' });
       try {
@@ -280,6 +356,10 @@ export const App: React.FC = () => {
 
   const handleYoutube = async () => {
     if (!ytUrl.trim()) return;
+    if (videoKind === 'broadcast') {
+      await startBroadcastJob({ youtubeUrl: ytUrl.trim() });
+      return;
+    }
     if (!ytEnd || ytEnd <= ytStart) {
       setNotice({ text: '끝 시간을 시작 시간보다 뒤로 넣어 주세요.', tone: 'warn' });
       return;
@@ -364,8 +444,9 @@ export const App: React.FC = () => {
           <select
             value=""
             onChange={(e) => {
-              const f = e.target.value as FormationName;
-              if (f) handleLoadDemo(f);
+              const f = e.target.value;
+              if (f === 'broadcast') void handleLoadBroadcastSample();
+              else if (f) handleLoadDemo(f as FormationName);
             }}
             className="h-8 rounded-md border border-line bg-transparent px-2 text-[13px] text-ink-2 focus:outline-none focus-visible:border-[rgba(237,237,237,0.3)]"
             aria-label="샘플 불러오기"
@@ -378,6 +459,9 @@ export const App: React.FC = () => {
                 샘플 경기 (우리팀 {f})
               </option>
             ))}
+            <option value="broadcast" className="bg-card">
+              중계화면 예시 (90분)
+            </option>
           </select>
           <button type="button" onClick={handleExportProjectJson} disabled={!projectState} className="icon-btn" title="작업 저장 (파일로 내려받기)" aria-label="작업 저장">
             <Save size={18} strokeWidth={1.5} />
@@ -515,6 +599,14 @@ export const App: React.FC = () => {
       )}
 
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
+        <div className="seg" role="group" aria-label="영상 종류" title="올릴 영상이나 링크가 어떤 영상인지 골라 주세요">
+          <button type="button" className="seg-btn" aria-pressed={videoKind === 'clip'} onClick={() => setVideoKind('clip')} data-testid="kind-clip">
+            짧은 클립·전술캠
+          </button>
+          <button type="button" className="seg-btn" aria-pressed={videoKind === 'broadcast'} onClick={() => setVideoKind('broadcast')} data-testid="kind-broadcast">
+            90분 중계화면
+          </button>
+        </div>
         <span className="pl-1 text-[13px] text-ink-2">유튜브 링크로 분석</span>
         <input
           value={ytUrl}
@@ -531,6 +623,8 @@ export const App: React.FC = () => {
           className="field h-8 min-w-[220px] flex-1"
           aria-label="유튜브 링크"
         />
+{videoKind === 'clip' && (
+          <>
         <label className="flex items-center gap-1.5 text-[12px] text-muted">
           시작
           <input type="number" min={0} value={ytStart} onChange={(e) => setYtStart(Number(e.target.value))} className="field h-8 w-20 tabular-nums" aria-label="시작 초" />
@@ -541,8 +635,10 @@ export const App: React.FC = () => {
           <input type="number" min={0} value={ytEnd} onChange={(e) => setYtEnd(Number(e.target.value))} className="field h-8 w-20 tabular-nums" aria-label="끝 초" />
           초
         </label>
+          </>
+        )}
         <button type="button" onClick={handleYoutube} className="btn-secondary btn-sm">
-          이 구간 분석
+          {videoKind === 'clip' ? '이 구간 분석' : '경기 전체 분석'}
         </button>
       </div>
 
@@ -566,6 +662,11 @@ export const App: React.FC = () => {
                 <span className="block h-1 rounded-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${progressPct}%` }} />
               </span>
               <span className="w-9 text-right tabular-nums text-ink">{progressPct}%</span>
+              {broadcastJobId && (
+                <button type="button" className="btn-ghost btn-sm" onClick={() => api.cancelJob(broadcastJobId).catch(() => undefined)}>
+                  분석 취소
+                </button>
+              )}
             </span>
           ) : (
             <button type="button" onClick={() => setNotice(null)} className="icon-btn h-6 w-6" aria-label="알림 닫기">
@@ -579,6 +680,7 @@ export const App: React.FC = () => {
         <div className="flex flex-col gap-4 lg:col-span-7">
           <VideoWorkspace />
           <TimelineEditor />
+          {broadcast && <BroadcastTimeline />}
         </div>
         <div className="lg:col-span-5">
           <TacticalBoard />

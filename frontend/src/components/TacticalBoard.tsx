@@ -7,6 +7,9 @@ import { ballTrail, buildTrackIndex, passesInRange, sampleSeries, timelineValueA
 import { PHASE_LABEL_KO, type Phase } from '../engine/phases';
 import { flippedPeriods, useApplyPatch } from '../hooks/useApplyPatch';
 import { ArrowUpDown } from 'lucide-react';
+import { holdTime, observationCount, skipTarget, tacticalFrameAt } from '../engine/broadcastPlayback';
+import { SHOT_LABEL_KO } from '../engine/broadcastTypes';
+import { FORMATION_SLOTS } from '../engine/broadcastImpute';
 import { tokens } from '../theme/tokens';
 
 export type BoardOrientation = 'landscape' | 'portrait';
@@ -252,6 +255,10 @@ export const TacticalBoard: React.FC = () => {
     setBoardStructure,
     playSequence,
     showBaseFormation,
+    broadcast,
+    showInferred,
+    showFov,
+    setBroadcastFlag,
   } = useProjectStore();
   const { apply, saving } = useApplyPatch();
 
@@ -271,7 +278,8 @@ export const TacticalBoard: React.FC = () => {
       const dt = ((now - lastNowRef.current) / 1000) * playbackRate;
       lastNowRef.current = now;
       const st = useProjectStore.getState();
-      const next = st.currentTime + dt;
+      let next = st.currentTime + dt;
+      if (st.broadcast && st.skipNonTactical) next = skipTarget(st.broadcast.meta, next) ?? next;
       if (st.loopRange && next > st.loopRange[1]) setCurrentTime(st.loopRange[0]);
       else setCurrentTime(next >= duration ? 0 : next);
       rafRef.current = requestAnimationFrame(tick);
@@ -288,7 +296,9 @@ export const TacticalBoard: React.FC = () => {
   const opp: Side = selectedTeam === 'home' ? 'away' : 'home';
 
   // The selected team always attacks up (portrait) or right (landscape). A right-to-left team is rotated 180 degrees.
-  const homeDir = projectState?.periods?.[0]?.home_attack_direction ?? 'ltr';
+  const periodNow =
+    [...(projectState?.periods ?? [])].reverse().find((p: any) => p.start_sec != null && currentTime >= p.start_sec) ?? projectState?.periods?.[0];
+  const homeDir = periodNow?.home_attack_direction ?? 'ltr';
   const selAttacksRtl = (homeDir === 'rtl') === (selectedTeam === 'home');
   const P = (x: number, y: number, flip = false) => pitchToBoard(x, y, flip, orientation);
   const R = (x: number, y: number) => P(x, y, selAttacksRtl); // raw pitch metres
@@ -303,6 +313,13 @@ export const TacticalBoard: React.FC = () => {
   const index = useMemo(() => buildTrackIndex(tracks), [tracks]);
   const timeline = metrics?.possession_timeline;
   const live = boardMode !== 'base';
+
+  // ---- broadcast: hold the last tactical moment during close-ups / replays, camera view, observed vs inferred
+  const hold = broadcast ? holdTime(broadcast.meta, currentTime) : { t: currentTime, held: null };
+  const boardT = hold.t;
+  const held = !!hold.held;
+  const bFrame = broadcast ? tacticalFrameAt(broadcast.chunks[broadcast.active], boardT) : null;
+  const obs = observationCount(bFrame);
 
   const metaByKey = useMemo(() => {
     const map = new Map<string, any>();
@@ -330,15 +347,20 @@ export const TacticalBoard: React.FC = () => {
     if (!live) return null;
     const players = index.players
       .filter((s) => s.team === selectedTeam || overlays.opponent)
-      .map((s) => ({ s, p: sampleSeries(s, currentTime) }))
-      .filter((m): m is { s: (typeof index.players)[number]; p: NonNullable<ReturnType<typeof sampleSeries>> } => !!m.p);
-    const ball = index.ball ? sampleSeries(index.ball, currentTime, 0.8, 0.5) : null;
-    const carrier = timelineValueAt<string>(timeline, 'ball_carrier_id', currentTime);
+      .map((s) => {
+        const p = sampleSeries(s, boardT);
+        // holding through a close-up / replay: the last tactical position is a position, not a fading ghost
+        return { s, p: p && held ? { ...p, ghost: false, alpha: 1 } : p };
+      })
+      .filter((m): m is { s: (typeof index.players)[number]; p: NonNullable<ReturnType<typeof sampleSeries>> } => !!m.p)
+      .filter((m) => showInferred || !m.p.inferred);
+    const ball = index.ball ? sampleSeries(index.ball, boardT, 0.8, 0.5) : null;
+    const carrier = timelineValueAt<string>(timeline, 'ball_carrier_id', boardT);
     const phase = teamMetrics?.phases_per_frame
-      ? timelineValueAt<Phase>({ t: timeline?.t, compressed: timeline?.compressed, v: teamMetrics.phases_per_frame }, 'v', currentTime)
+      ? timelineValueAt<Phase>({ t: timeline?.t, compressed: timeline?.compressed, v: teamMetrics.phases_per_frame }, 'v', boardT)
       : null;
-    return { players, ball, carrier, phase, trail: overlays.trails ? ballTrail(index.ball, currentTime) : [] };
-  }, [live, index, currentTime, selectedTeam, overlays.opponent, overlays.trails, timeline, teamMetrics]);
+    return { players, ball, carrier, phase, trail: overlays.trails ? ballTrail(index.ball, boardT) : [] };
+  }, [live, index, boardT, selectedTeam, overlays.opponent, overlays.trails, timeline, teamMetrics, showInferred, held]);
 
   const passWindow = boardMode === 'sequence' ? -1 : Math.floor(currentTime);
   const passes = useMemo(() => {
@@ -357,8 +379,10 @@ export const TacticalBoard: React.FC = () => {
 
   const labelFor = (side: Side, key: string, isGk: boolean, roleSlot = -1, jersey = -1) => {
     const meta = metaByKey.get(key);
-    const slotPos = slotPosByTeam[side]?.get(roleSlot);
-    const posAbbr: string = meta?.primary_position ?? slotPos ?? (isGk ? 'GK' : '');
+    // broadcast: the slot comes from the formation the imputer used, so every player has one position
+    const bForm = broadcast?.meta.teams[side]?.formation;
+    const slotPos = (bForm && roleSlot >= 0 ? FORMATION_SLOTS[bForm]?.[roleSlot]?.[0] : undefined) ?? slotPosByTeam[side]?.get(roleSlot);
+    const posAbbr: string = (broadcast ? slotPos ?? meta?.primary_position : meta?.primary_position ?? slotPos) ?? (isGk ? 'GK' : '');
     const num = meta?.jersey_num ?? (jersey > 0 ? jersey : null);
     let text = '';
     if (labelMode === 'number') text = num ? String(num) : posAbbr;
@@ -373,6 +397,8 @@ export const TacticalBoard: React.FC = () => {
       : '안정 구간을 찾지 못했어요'
     : boardMode === 'sequence' && activeSequence
     ? activeSequence.label
+    : broadcast
+    ? `${Math.floor(boardT / 60)}분 장면`
     : '전체 장면';
 
   // Pitch markings in metres
@@ -413,6 +439,8 @@ export const TacticalBoard: React.FC = () => {
     trackId?: number;
     carrier?: boolean;
     dim?: boolean;
+    inferred?: boolean;
+    confidence?: number;
   }) => {
     const col = colorOf(opts.side);
     const { text, posAbbr, meta, num } = labelFor(opts.side, opts.key, opts.isGk, opts.roleSlot, opts.jersey);
@@ -422,7 +450,7 @@ export const TacticalBoard: React.FC = () => {
         key={`${opts.side}-${opts.key}`}
         x={opts.x}
         y={opts.y}
-        opacity={(opts.alpha ?? 1) * (opts.dim ? 0.55 : 1)}
+        opacity={(opts.alpha ?? 1) * (opts.dim ? 0.55 : 1) * (opts.inferred ? 0.45 : 1)}
         onClick={(e) => {
           e.cancelBubble = true;
           const sp = e.target.getStage()?.getPointerPosition() ?? { x: opts.x, y: opts.y };
@@ -440,6 +468,12 @@ export const TacticalBoard: React.FC = () => {
         {opts.carrier && <Circle radius={r0 + 5} stroke="#ffffff" strokeWidth={2} />}
         {opts.ghost ? (
           <Circle radius={r0} stroke={col} strokeWidth={1.5} dash={[4, 3]} />
+        ) : opts.inferred ? (
+          <>
+            <Circle radius={r0} fill={col} opacity={0.55} />
+            <Circle radius={r0} stroke="#ffffff" strokeWidth={1.5} dash={[3, 2.5]} />
+            <Text x={-r0 - 4} y={-fontSize / 2 + 0.5} width={(r0 + 4) * 2} align="center" text={text} fill="#ffffff" fontSize={fontSize} fontStyle="600" fontFamily={tokens.font} />
+          </>
         ) : (
           <>
             <Circle radius={r0} fill={col} stroke={opts.isGk ? '#ffffff' : 'rgba(0,0,0,0.35)'} strokeWidth={opts.isGk ? 2 : 1} />
@@ -537,7 +571,17 @@ export const TacticalBoard: React.FC = () => {
       </div>
 
       <div className="flex flex-wrap gap-1 px-4 pt-2">
-        {OVERLAY_OPTIONS.map((opt) => (
+        {broadcast && (
+          <>
+            <button type="button" className="chip" aria-pressed={showFov} data-testid="toggle-fov" onClick={() => setBroadcastFlag('showFov', !showFov)} title="중계 카메라가 지금 비추는 범위를 사다리꼴로 표시">
+              카메라 시야 표시
+            </button>
+            <button type="button" className="chip" aria-pressed={showInferred} data-testid="toggle-inferred" onClick={() => setBroadcastFlag('showInferred', !showInferred)} title="화면에 안 보이는 선수를 포메이션과 공 위치로 추정해 반투명 점선으로 표시">
+              화면 밖 추론 선수 표시 {showInferred ? 'ON' : 'OFF'}
+            </button>
+          </>
+        )}
+        {OVERLAY_OPTIONS.filter((o) => !(broadcast && o.key === 'visibility')).map((opt) => (
           <button key={opt.key} type="button" title={opt.hint} aria-pressed={overlays[opt.key]} onClick={() => toggleOverlay(opt.key)} className="chip">
             {opt.label}
           </button>
@@ -582,6 +626,19 @@ export const TacticalBoard: React.FC = () => {
             {markings.map((m, i) => (
               <Line key={i} points={pts(m)} stroke={LINE} strokeWidth={1.4} lineJoin="round" />
             ))}
+            {broadcast && showFov && live && bFrame?.fov_polygon && (
+              <Line
+                points={bFrame.fov_polygon.flatMap(([x, y]) => {
+                  const q = R(x, y);
+                  return [q.x, q.y];
+                })}
+                closed
+                fill="rgba(255,255,255,0.07)"
+                stroke="rgba(255,255,255,0.55)"
+                strokeWidth={1.2}
+                dash={[6, 4]}
+              />
+            )}
             {(() => {
               const c = P(52.5, 34);
               return (
@@ -711,6 +768,8 @@ export const TacticalBoard: React.FC = () => {
                   trackId: s.track_id,
                   carrier: frame.carrier === s.key,
                   dim: s.team !== selectedTeam,
+                  inferred: p.inferred,
+                  confidence: p.confidence,
                 });
               })}
             {live &&
@@ -722,6 +781,22 @@ export const TacticalBoard: React.FC = () => {
           </Layer>
         </Stage>
 
+        {broadcast && live && (
+          <div className="pointer-events-none absolute left-3 top-3 flex flex-col items-start gap-1.5">
+            {hold.held && (
+              <div data-testid="hold-badge" className="rounded-md bg-black/70 px-2 py-1 text-[12px] text-ink">
+                {SHOT_LABEL_KO[hold.held.shot_type]} 구간 — 직전 전술 위치 유지
+              </div>
+            )}
+            {bFrame && (
+              <div data-testid="board-obs-badge" className="rounded-md bg-black/55 px-2 py-1 text-[12px] text-ink-2 tabular-nums">
+                관측 {obs.observed}명 · 추론 {obs.inferred}명
+                {bFrame.homography_confidence < 0.5 ? ' · 화면 정합 낮음' : ''}
+              </div>
+            )}
+            {broadcast.loading != null && <div className="rounded-md bg-black/55 px-2 py-1 text-[12px] text-muted">구간 불러오는 중</div>}
+          </div>
+        )}
         {!live && ourShape && (
           <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/55 px-2 py-1 text-[12px] text-ink-2 tabular-nums">
             {ourShape.fallback ? '안정 구간이 짧아 가장 정돈된 장면 30%로 계산' : `정돈된 장면 ${ourShape.seconds_used ?? '–'}초 기준`}

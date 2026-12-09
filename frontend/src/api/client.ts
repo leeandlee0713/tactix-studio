@@ -67,6 +67,34 @@ export const api = {
       body: JSON.stringify({ url, start_sec, end_sec }),
     }),
 
+  /** 90-minute broadcast analysis (chunked results, tactix.broadcast/1) */
+  analyzeBroadcast: (
+    src: { file?: File; youtubeUrl?: string },
+    opts: { mode?: 'broadcast_90m' | 'tactical_cam'; sampleFps?: number; homeFormation?: string; awayFormation?: string; secondHalfStart?: number } = {},
+  ) => {
+    const fd = new FormData();
+    if (src.file) fd.append('file', src.file);
+    if (src.youtubeUrl) fd.append('youtube_url', src.youtubeUrl);
+    fd.append('mode', opts.mode ?? 'broadcast_90m');
+    fd.append('sample_fps', String(opts.sampleFps ?? 5));
+    if (opts.homeFormation) fd.append('home_formation', opts.homeFormation);
+    if (opts.awayFormation) fd.append('away_formation', opts.awayFormation);
+    if (opts.secondHalfStart != null) fd.append('second_half_start', String(opts.secondHalfStart));
+    return apiFetch<{ job_id: string; project_id: string; stage: string }>('/api/jobs/analyze', { method: 'POST', body: fd });
+  },
+  broadcastStatus: (jobId: string) =>
+    apiFetch<{ stage: string; progress: number; message: string; eta_sec: number; chunks_ready: number; n_chunks: number | null; error: string | null }>(
+      `/api/jobs/${jobId}/status`,
+    ),
+  broadcastMeta: (jobId: string) => apiFetch<any>(`/api/jobs/${jobId}/meta`),
+  /** null while the chunk is still being analysed (HTTP 425) */
+  broadcastChunk: async (jobId: string, idx: number): Promise<any | null> => {
+    const res = await fetch(apiUrl(`/api/jobs/${jobId}/chunks/${idx}`));
+    if (res.status === 425) return null;
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json();
+  },
+
   getJob: (jobId: string) => apiFetch<any>(`/api/jobs/${jobId}`),
   cancelJob: (jobId: string) => apiFetch<any>(`/api/jobs/${jobId}`, { method: 'DELETE' }),
   getResult: (jobId: string) => apiFetch<{ job: any; metrics: any; project_state: any }>(`/api/jobs/${jobId}/result`),

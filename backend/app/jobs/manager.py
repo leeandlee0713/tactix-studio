@@ -229,6 +229,61 @@ class JobManager:
         job.task = asyncio.create_task(_run())
         return job
 
+    async def start_broadcast_job(self, opts: Any, video_path: Path | None = None, url: str | None = None, start_sec: float = 0.0, end_sec: float | None = None) -> JobRecord:
+        """90-minute broadcast analysis (app.broadcast): chunks appear under <project>/broadcast/ while it runs."""
+        job_id = str(uuid.uuid4())
+        project_id = str(uuid.uuid4())
+        state = default_project_state(
+            project_id=project_id,
+            source_type="youtube" if url else "local",
+            youtube_meta={"video_id": url, "start_sec": start_sec, "end_sec": end_sec or 0.0, "format_id": None} if url else None,
+            local_meta={"filename": video_path.name if video_path else "", "path_hint": str(video_path or "")} if not url else None,
+            fingerprint={"duration_sec": 0.0, "fps": 25.0, "width": 1920, "height": 1080, "sha256": None},
+            job_id=job_id,
+        )
+        state["broadcast"] = {"mode": opts.mode}
+        save_project_state(state, base_dir=self.base_dir)
+        job = JobRecord(job_id=job_id, project_id=project_id, stage="downloading" if url else "decoding", video_path=video_path)
+        self.jobs[job_id] = job
+        self.project_to_job[project_id] = job_id
+        self._persist_index()
+        loop = asyncio.get_running_loop()
+
+        def progress(stage: str, prog: float, chunk: int, total: int, msg: str) -> None:
+            el = max(0.0, loop.time() - started)
+            eta = int(el / max(0.05, prog) * (1.0 - prog)) if prog > 0.02 else 0
+            asyncio.run_coroutine_threadsafe(
+                self.emit(job, stage=stage, progress=prog, chunk=chunk, chunks_total=total, eta_sec=eta, message=msg), loop
+            )
+
+        started = loop.time()
+
+        async def _run() -> None:
+            from app.broadcast.pipeline import BroadcastCancelled, run_broadcast
+
+            try:
+                vp = video_path
+                if url:
+                    from app.ingest.youtube_loader import download_youtube_section
+
+                    await self.emit(job, stage="downloading", progress=0.01, message="유튜브에서 영상을 받는 중")
+                    pdir0 = project_dir(project_id, base_dir=self.base_dir)
+                    dl = await asyncio.to_thread(download_youtube_section, url, start_sec, end_sec if end_sec else start_sec + 6 * 3600, pdir0 / "source")
+                    vp = dl["path"]
+                    job.video_path = vp
+                    self._persist_index()
+                assert vp is not None
+                pdir = project_dir(project_id, base_dir=self.base_dir)
+                await asyncio.to_thread(run_broadcast, vp, pdir, job_id, opts, progress, lambda: job.cancelled)
+                await self.emit(job, stage="done", progress=1.0, eta_sec=0, message="분석 완료")
+            except (asyncio.CancelledError, BroadcastCancelled):
+                await self.emit(job, stage="cancelled", message="취소됨")
+            except Exception as exc:
+                await self.emit(job, stage="error", error=str(exc), message=str(exc))
+
+        job.task = asyncio.create_task(_run())
+        return job
+
     def create_dataset_job(
         self,
         tracks_df: Any,
