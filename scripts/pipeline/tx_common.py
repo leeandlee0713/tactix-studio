@@ -106,6 +106,25 @@ def _json_default(o):
     raise TypeError(type(o))
 
 
+def imread(path):
+    """cv2.imread that also works for non-ASCII (e.g. Korean) Windows paths."""
+    import cv2
+
+    try:
+        return cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+def imwrite(path, img, quality: int = 85) -> bool:
+    import cv2
+
+    ok, buf = cv2.imencode(Path(path).suffix or ".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if ok:
+        buf.tofile(str(path))
+    return bool(ok)
+
+
 def r(v: float, nd: int = 2) -> float:
     return float(round(float(v), nd))
 

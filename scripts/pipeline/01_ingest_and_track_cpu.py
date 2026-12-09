@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np  # noqa: E402
 
-from tx_common import (PIPE_DIR, PITCH_L, PITCH_W, ROOT, dump_json, ffmpeg_exe, load_json, log, r,  # noqa: E402
+from tx_common import (PIPE_DIR, PITCH_L, PITCH_W, ROOT, dump_json, ffmpeg_exe, imwrite, load_json, log, r,  # noqa: E402
                        require, safe_id)
 
 cv2 = require("cv2", "opencv-python-headless")
@@ -58,7 +58,9 @@ def ingest(args, work: Path) -> tuple[Path, dict]:
     yt_dlp = require("yt_dlp", "yt-dlp")
     ff = ffmpeg_exe()
     base_opts = {
-        "format": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b",
+        # H.264 first: AV1/VP9 sections would have to be re-encoded, which takes hours on a 2-core CPU
+        "format": "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/"
+                  "b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b",
         "merge_output_format": "mp4", "noplaylist": True, "quiet": True, "no_warnings": True,
         "outtmpl": str(vids / "%(id)s.%(ext)s"), "retries": 5, "fragment_retries": 5,
     }
@@ -69,7 +71,8 @@ def ingest(args, work: Path) -> tuple[Path, dict]:
         from yt_dlp.utils import download_range_func
 
         base_opts["download_ranges"] = download_range_func([], [[sec[0], sec[1] + 2]])
-        base_opts["force_keyframes_at_cuts"] = True
+        # no re-encode: the section starts on the nearest keyframe (a few seconds early at most)
+        base_opts["force_keyframes_at_cuts"] = False
         base_opts["outtmpl"] = str(vids / f"%(id)s_{int(sec[0])}-{int(sec[1])}.%(ext)s")
 
     def attempt(extra):
@@ -601,7 +604,7 @@ def process_chunk(ms: MatchState, idx: int, t0: float, t1: float, fps_v: float) 
     crop_dir.mkdir(parents=True, exist_ok=True)
     for tid, (_, img) in best_crops.items():
         if tracks.get(tid, {}).get("n", 0) >= 3:
-            cv2.imwrite(str(crop_dir / f"{tid}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            imwrite(crop_dir / f"{tid}.jpg", img, 88)
             tracks[tid]["crop"] = f"crops/{ms.match_id}/{tid}.jpg"
     for tr in tracks.values():
         tr["emb"] = [r(v, 3) for v in (tr["emb"] / tr["ne"]).tolist()] if tr["ne"] else None

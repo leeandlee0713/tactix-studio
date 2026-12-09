@@ -6,6 +6,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from tx_common import imread, imwrite
+
 F_COL = (168, 214, 98)    # mint  #62d6a8 (BGR) = analysed team
 O_COL = (143, 93, 255)    # pink  #ff5d8f (BGR) = opponent
 BALL_COL = (255, 255, 255)
@@ -123,7 +125,7 @@ def compose(columns: list[list[np.ndarray]], header: str = "") -> np.ndarray:
 def tile_crops(paths: list[Path], caption: str, h=200) -> np.ndarray | None:
     tiles = []
     for p in paths:
-        im = cv2.imread(str(p))
+        im = imread(p)
         if im is None:
             continue
         tiles.append(cv2.resize(im, (int(h * im.shape[1] / im.shape[0]), h), interpolation=cv2.INTER_CUBIC))
@@ -137,5 +139,5 @@ def tile_crops(paths: list[Path], caption: str, h=200) -> np.ndarray | None:
 
 def save(path: Path, img) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    imwrite(path, img, 85)
     return path.name
