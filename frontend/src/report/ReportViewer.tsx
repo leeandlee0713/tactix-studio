@@ -1,3 +1,4 @@
+import { AnalysisConsole } from './AnalysisConsole';
 import { FileJson, Pause, Play, RotateCcw, Upload, X } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PositionBadge } from '../components/PositionBadge';
@@ -255,6 +256,7 @@ export const ReportViewer: React.FC = () => {
   if (!report) {
     return (
       <div className="flex flex-col gap-4">
+        <AnalysisConsole onReport={accept} />
         {loader}
         {notes}
         <div className="panel flex flex-col items-center gap-3 px-6 py-16 text-center">
@@ -273,7 +275,8 @@ export const ReportViewer: React.FC = () => {
   const m = report.meta;
   return (
     <div className="flex flex-col gap-4" data-testid="report-viewer">
-      {loader}
+      <AnalysisConsole onReport={accept} />
+        {loader}
       {notes}
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
