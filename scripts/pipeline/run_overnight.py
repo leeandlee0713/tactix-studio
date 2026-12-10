@@ -68,6 +68,11 @@ def main():
         items = items[:5]
 
     work = Path(args.workdir).resolve()
+    if os.name == "nt" and not str(work).isascii():
+        # OpenCV cannot open videos under non-ASCII (e.g. Korean) Windows paths
+        alt = Path(os.environ.get("SystemDrive", "C:") + "\\") / "tactix_work"
+        print(f"작업 폴더 경로에 한글이 있어 OpenCV가 영상을 못 열어요 → {alt} 를 대신 씁니다. (--workdir 로 바꿀 수 있음)")
+        work = alt
     logs = work / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
