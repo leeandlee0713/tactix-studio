@@ -16,7 +16,7 @@ async def lifespan(app):
     await asyncio.gather(*pending,return_exceptions=True)
 
 app=FastAPI(title='TactiX half analysis control',lifespan=lifespan)
-app.add_middleware(CORSMiddleware,allow_origins=['https://leeandlee0713.github.io','http://localhost:5173','http://127.0.0.1:5173'],allow_methods=['GET','POST'],allow_headers=['Authorization','Content-Type'])
+app.add_middleware(CORSMiddleware,allow_origins=['https://leeandlee0713.github.io','http://localhost:5173','http://127.0.0.1:5173','http://localhost:3000','http://127.0.0.1:3000'],allow_methods=['GET','POST'],allow_headers=['Authorization','Content-Type'])
 app.include_router(router)
 @app.get('/health')
 def health():return {'status':'ok','scope':'single-half'}

@@ -1,0 +1,16 @@
+.git
+.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.env*
+frontend
+backend/tests
+backend/data
+data
+work
+output
+*.mp4
+*.mov
+*.mkv
+*.avi

@@ -34,6 +34,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check deployment credential
+        id: credentials
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -n "$HF_TOKEN" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
       - name: Find the Space
         id: space
         env:
@@ -42,10 +48,10 @@ jobs:
           TACTIX_SERVER_URL: ${{ vars.TACTIX_SERVER_URL }}
         run: python .github/scripts/hf_space.py | tee -a "$GITHUB_OUTPUT"
       - name: Skip without a Hugging Face token
-        if: steps.space.outputs.space == ''
+        if: steps.credentials.outputs.ready != 'true'
         run: echo "::notice::HF_TOKEN secret is not set, so no online analysis server is deployed. The website still works with in-browser analysis."
       - name: Stage the server
-        if: steps.space.outputs.space != ''
+        if: steps.space.outputs.space != '' && steps.credentials.outputs.ready == 'true'
         run: |
           mkdir -p stage/backend
           cp -r backend/app backend/pyproject.toml backend/tests stage/backend/
@@ -53,10 +59,18 @@ jobs:
           cp deploy/hf-space/Dockerfile deploy/hf-space/README.md stage/
           find stage -name __pycache__ -prune -exec rm -rf {} +
       - name: Upload to the Space
-        if: steps.space.outputs.space != ''
+        if: steps.space.outputs.space != '' && steps.credentials.outputs.ready == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SPACE: ${{ steps.space.outputs.space }}
+          TACTIX_CONTROL_TOKEN: ${{ secrets.TACTIX_CONTROL_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TACTIX_OPENAI_MODEL: ${{ vars.TACTIX_OPENAI_MODEL }}
+          TACTIX_GEMINI_MODEL: ${{ vars.TACTIX_GEMINI_MODEL }}
+          TACTIX_CLAUDE_MODEL: ${{ vars.TACTIX_CLAUDE_MODEL }}
+          TACTIX_ANALYSIS_DIR: ${{ vars.TACTIX_ANALYSIS_DIR }}
         run: |
           pip install --quiet "huggingface_hub>=0.24"
           python - <<'PY'
@@ -65,13 +79,21 @@ jobs:
           api = HfApi(token=os.environ["HF_TOKEN"])
           space = os.environ["SPACE"]
           api.create_repo(space, repo_type="space", space_sdk="docker", exist_ok=True, private=False)
+          for name in ("TACTIX_CONTROL_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+              value = os.environ.get(name)
+              if value:
+                  api.add_space_secret(repo_id=space, key=name, value=value)
+          for name in ("TACTIX_OPENAI_MODEL", "TACTIX_GEMINI_MODEL", "TACTIX_CLAUDE_MODEL", "TACTIX_ANALYSIS_DIR"):
+              value = os.environ.get(name)
+              if value:
+                  api.add_space_variable(repo_id=space, key=name, value=value)
           api.upload_folder(folder_path="stage", repo_id=space, repo_type="space",
                             commit_message=f"Deploy {os.environ.get('GITHUB_SHA', '')[:7]} from GitHub",
                             delete_patterns=["backend/**", "shared/**", "config/**"])
           print("deployed", space)
           PY
       - name: Wait for the server to answer
-        if: steps.space.outputs.space != ''
+        if: steps.space.outputs.space != '' && steps.credentials.outputs.ready == 'true'
         env:
           URL: ${{ steps.space.outputs.url }}
         run: |
@@ -81,7 +103,7 @@ jobs:
           done
           echo "::warning::$URL did not answer within 15 minutes (the Space may still be building)."
       - name: Rebuild the website so it knows the server address
-        if: steps.space.outputs.space != ''
+        if: steps.space.outputs.space != '' && steps.credentials.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deploy-pages.yml --ref main

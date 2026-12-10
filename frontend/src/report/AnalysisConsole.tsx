@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getSavedBackendUrl } from '../api/client';
+import { HalfVisionReport, type HalfReport } from './HalfVisionReport';
+import { getSavedBackendUrl, saveBackendUrl } from '../api/client';
 
 type Provider = 'gpt' | 'gemini' | 'claude' | 'codex' | 'antigravity';
 const providers: Provider[] = ['gpt', 'gemini', 'claude', 'codex', 'antigravity'];
@@ -9,12 +10,13 @@ type Job = {id:string;status:string;revision:number;provider:Provider;reason:str
 const statuses:Record<string,string>={running:'분석 실행 중',awaiting_approval:'사용자 승인 대기',completed:'분석 완료',cancelled:'취소됨'};
 
 export function AnalysisConsole({onReport}:{onReport:(data:unknown,name:string)=>unknown}) {
-  const [base,setBase]=useState(getSavedBackendUrl);
+  const [base,setBase]=useState(()=>getSavedBackendUrl()||import.meta.env.VITE_TACTIX_SERVER_URL||'');
   const [token,setToken]=useState('');
   const [connected,setConnected]=useState(false);
   const [available,setAvailable]=useState<Record<string,boolean>>({});
   const [jobs,setJobs]=useState<Job[]>([]);
   const [error,setError]=useState('');
+  const [halfReport,setHalfReport]=useState<HalfReport|null>(null);
   const [busy,setBusy]=useState(false);
   const [provider,setProvider]=useState<Provider>('gemini');
   const [next,setNext]=useState<Provider>('claude');
@@ -52,7 +54,9 @@ export function AnalysisConsole({onReport}:{onReport:(data:unknown,name:string)=
   },[connected,base,token]);
   useEffect(()=>{
     if (visible?.status==='completed' && visible.result && opened.current!==visible.id){
-      opened.current=visible.id;onReport(visible.result,`${visible.config.match} · ${visible.config.half==='first'?'전반':'후반'}`);
+      opened.current=visible.id;
+      if ((visible.result as {schema?:string}).schema==='tactix.half/1'){setHalfReport(visible.result as HalfReport);return;}
+      onReport(visible.result,`${visible.config.match} · ${visible.config.half==='first'?'전반':'후반'}`);
     }
   },[visible,onReport]);
   const changeSource=(index:number,key:keyof Source,value:string|number)=>setSources(rows=>rows.map((s,i)=>i===index?{...s,[key]:value}:s));
@@ -72,8 +76,10 @@ export function AnalysisConsole({onReport}:{onReport:(data:unknown,name:string)=
     <details open={!connected}><summary className="cursor-pointer">분석 서버 연결 {connected?'· 연결됨':'· 연결 필요'}</summary><div className="grid gap-3 md:grid-cols-3 mt-3">
       {field('서버 주소',<input className="field" value={base} placeholder="http://127.0.0.1:8100" onChange={e=>{setBase(e.target.value);setConnected(false);setJobs([]);}}/>)}
       {field('제어 토큰 (이 화면에서만 사용)',<input type="password" autoComplete="off" className="field" value={token} onChange={e=>{setToken(e.target.value);setConnected(false);setJobs([]);}}/>)}
-      <button className="btn-secondary self-end" disabled={busy} onClick={()=>run(async()=>{const c=await api('/config');setAvailable(c.providers);await refresh();setConnected(true);})}>연결 및 이전 작업 불러오기</button>
-    </div><p className="text-xs text-muted mt-2">GitHub Pages는 화면을 제공합니다. 영상 처리와 AI 앱 실행은 연결된 분석 서버가 담당합니다.</p></details>
+      <button className="btn-secondary self-end" disabled={busy} onClick={()=>run(async()=>{const c=await api('/config');setAvailable(c.providers);await refresh();saveBackendUrl(base);setConnected(true);})}>연결 및 이전 작업 불러오기</button>
+    </div><p className="text-xs text-muted mt-2">GitHub Pages는 화면을 제공합니다. 영상 처리와 AI 실행은 연결된 분석 서버가 담당합니다.</p><a className="text-sm underline text-ink-2" href="https://github.com/leeandlee0713/tactix-studio/blob/main/docs/ACCOUNT_SETUP.md" target="_blank" rel="noreferrer">계정·토큰 설정 안내</a></details>
+    <p className="text-sm text-ink-2">영상 API 분석은 30초씩 1fps로 확인합니다. 45분 기준 약 90회 요청·2,700프레임이며 제공사 API 요금이 발생합니다. 정밀 추적 수치는 별도 측정 전까지 표시하지 않습니다.</p>
+    <p className="text-xs text-muted">YouTube URL은 Gemini 공식 영상 입력을 사용합니다. 업로드 파일은 GPT·Gemini·Claude·로컬 Codex를 지원합니다. Antigravity는 별도 실행 연결이 필요합니다.</p>
     <fieldset disabled={busy||!!active} className="space-y-4">
       <div className="grid gap-3 md:grid-cols-3">
         {field('경기',<input className="field" value={match} onChange={e=>setMatch(e.target.value)} placeholder="경기 이름"/>)}
@@ -85,7 +91,7 @@ export function AnalysisConsole({onReport}:{onReport:(data:unknown,name:string)=
         {field('영상 속 하프 시작 (초)',<input type="number" min="0" className="field" value={start} onChange={e=>{setStart(+e.target.value);setConfirmed(false);}}/>)}
         {field('영상 속 하프 종료 (초)',<input type="number" min="1" className="field" value={end} onChange={e=>{setEnd(+e.target.value);setConfirmed(false);}}/>)}
       </div>:<div className="space-y-2">
-        {field('영상 업로드',<input type="file" accept="video/*,.mkv" multiple={mode==='clips'} disabled={!connected} onChange={e=>{const files=Array.from(e.target.files??[]);void run(async()=>{const rows:Source[]=[];for(const file of files){const body=new FormData();body.append('file',file);const u=await api('/uploads',{method:'POST',body});rows.push({kind:'upload',reference:u.id,name:u.name,start_sec:0,end_sec:mode==='clips'?30:2700,phase:'attack',third:'first'});}setSources(rows);setConfirmed(false);});}}/>)}
+        {field('영상 업로드',<input type="file" accept="video/*,.mkv" multiple={mode==='clips'} disabled={!connected} onChange={e=>{const files=Array.from(e.target.files??[]);void run(async()=>{const rows:Source[]=[];for(const file of files){const body=new FormData();body.append('file',file);const u=await api('/uploads',{method:'POST',body});rows.push({kind:'upload',reference:u.id,name:u.name,start_sec:0,end_sec:Math.min(u.duration_sec,2700),phase:'attack',third:'first'});}setSources(rows);setConfirmed(false);});}}/>)}
         {sources.map((s,i)=><div className="grid gap-2 md:grid-cols-5" key={s.reference}><span className="truncate self-center" title={s.name}>{s.name}</span>
           {field('시작 (초)',<input className="field" type="number" min="0" value={s.start_sec} onChange={e=>{changeSource(i,'start_sec',+e.target.value);setConfirmed(false);}}/>)}
           {field('종료 (초)',<input className="field" type="number" min="1" value={s.end_sec} onChange={e=>{changeSource(i,'end_sec',+e.target.value);setConfirmed(false);}}/>)}
@@ -112,6 +118,7 @@ export function AnalysisConsole({onReport}:{onReport:(data:unknown,name:string)=
         {switching&&<div className="flex flex-wrap gap-2"><select aria-label="인계 대상 AI" className="field" value={next} onChange={e=>setNext(e.target.value as Provider)}>{providers.filter(p=>p!==active.provider).map(p=><option key={p} value={p}>{names[p]}{!available[p]?' · 연결 필요':''}</option>)}</select><button className="btn-primary" disabled={busy} onClick={()=>decide('switch')}>선택한 AI 실행 및 인계 승인</button><button className="btn-ghost" onClick={()=>setSwitching(false)}>돌아가기</button></div>}</>}
       <details><summary className="text-sm cursor-pointer">진행 기록 · 저장된 체크포인트</summary><pre className="text-xs overflow-auto max-h-48 mt-2">{JSON.stringify({checkpoint:visible.checkpoint,history:visible.history},null,2)}</pre></details>
     </div>}
-    {jobs.filter(j=>j.status==='completed').length>0&&<div className="flex gap-2 flex-wrap">{jobs.filter(j=>j.status==='completed').map(j=><button className="btn-secondary" key={j.id} onClick={()=>onReport(j.result,j.config.match)}>{j.config.match} · {j.config.half==='first'?'전반':'후반'} 결과 열기</button>)}</div>}
+    {jobs.filter(j=>j.status==='completed').length>0&&<div className="flex gap-2 flex-wrap">{jobs.filter(j=>j.status==='completed').map(j=><button className="btn-secondary" key={j.id} onClick={()=>{if((j.result as {schema?:string}).schema==='tactix.half/1')setHalfReport(j.result as HalfReport);else onReport(j.result,j.config.match);}}>{j.config.match} · {j.config.half==='first'?'전반':'후반'} 결과 열기</button>)}</div>}
+    {halfReport&&<HalfVisionReport report={halfReport}/>}
   </section>;
 }
