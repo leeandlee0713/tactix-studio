@@ -33,7 +33,9 @@ def handle(fn):
 def config():
     import json
     configured=json.loads(os.getenv('TACTIX_PROVIDER_COMMANDS','{}'))
-    return {'rules':DEFAULTS,'providers':{p:bool(configured.get(p)) for p in ['gpt','gemini','claude','codex','antigravity']}}
+    from app.orchestration.vision import readiness, model_for
+    ready=readiness()
+    return {'rules':DEFAULTS,'providers':{p:bool(configured.get(p)) or ready.get(p,False) for p in ['gpt','gemini','claude','codex','antigravity']}, 'models':{p:model_for(p) for p in ready}, 'analysis_mode':'sampled_vision', 'sampling_fps':1}
 
 @router.get('/jobs')
 def list_jobs(): return store().list()
@@ -67,4 +69,9 @@ async def upload(file:UploadFile=File(...)):
     except BaseException:
         path.unlink(missing_ok=True); raise
     finally: await file.close()
-    return {'id':id,'name':file.filename,'bytes':size}
+    from app.orchestration.vision import duration, AnalysisError
+    try: seconds=await duration(path)
+    except AnalysisError:
+        path.unlink(missing_ok=True)
+        raise HTTPException(422,'유효한 영상 파일이 아니거나 길이를 확인할 수 없습니다.')
+    return {'id':id,'name':file.filename,'bytes':size,'duration_sec':seconds}

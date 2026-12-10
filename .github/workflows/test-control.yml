@@ -1,0 +1,20 @@
+name: Test half analysis control
+on:
+  push:
+    branches: [main]
+    paths: ['backend/app/orchestration/**', 'backend/app/api/analysis.py', 'backend/tests/unit/test_*adapters.py', 'backend/tests/unit/test_orchestration.py', '.github/workflows/test-control.yml']
+  pull_request:
+    paths: ['backend/app/orchestration/**', 'backend/app/api/analysis.py', 'backend/tests/unit/test_*adapters.py', 'backend/tests/unit/test_orchestration.py', '.github/workflows/test-control.yml']
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install fastapi python-multipart httpx pydantic jsonschema pytest
+      - run: PYTHONPATH=backend python -m pytest backend/tests/unit/test_orchestration.py backend/tests/unit/test_video_adapters.py -q

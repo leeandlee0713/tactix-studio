@@ -142,6 +142,10 @@ async def execute(store: Store, id: str):
     try:
         commands=json.loads(os.getenv('TACTIX_PROVIDER_COMMANDS','{}'))
         command=commands.get(j['provider'])
+        if not command and j['provider'] in {'gpt','gemini','claude','codex'}:
+            from app.orchestration.vision import analyze
+            await analyze(store,j)
+            return
         if not command:
             raise ValueError('선택한 AI 실행 연결이 설정되지 않았습니다. 연결 후 현재 AI 유지 또는 다른 AI를 선택하세요.')
         if not isinstance(command,list) or not command or not all(isinstance(x,str) for x in command):
@@ -187,7 +191,8 @@ async def execute(store: Store, id: str):
         raise
     except Exception as e:
         # Do not expose provider stderr, credentials, or auto retry on any error.
-        message=str(e) if isinstance(e,ValueError) else 'AI 실행 오류 또는 시간 초과. 재개 승인이 필요합니다.'
+        from app.orchestration.vision import AnalysisError
+        message=str(e) if isinstance(e,(ValueError,AnalysisError)) else 'AI 실행 오류 또는 시간 초과. 재개 승인이 필요합니다.'
         store.update_run(id,revision,status='awaiting_approval',reason=message)
     finally:
         if proc and proc.returncode is None:

@@ -10,18 +10,16 @@ RUN apt-get update \
 # Spaces run the container as uid 1000
 RUN useradd -m -u 1000 user
 WORKDIR /app
-COPY --chown=user backend/pyproject.toml backend/pyproject.toml
 COPY --chown=user backend/app backend/app
-# the demo endpoint builds its sample match with the synthetic generator
-COPY --chown=user backend/tests backend/tests
-RUN pip install --no-cache-dir ./backend
 COPY --chown=user shared shared
 COPY --chown=user config config
+RUN pip install --no-cache-dir 'fastapi>=0.110' 'uvicorn[standard]>=0.27' 'python-multipart>=0.0.9' 'httpx>=0.27' 'pydantic>=2.6' 'jsonschema>=4.21'
+RUN mkdir -p /home/user/tactix-data && chown user:user /home/user/tactix-data
 
 USER user
-ENV TACTIX_DATA_DIR=/tmp/tactix-data \
+ENV TACTIX_ANALYSIS_DIR=/home/user/tactix-data \
     PYTHONUNBUFFERED=1 \
     PORT=7860
 WORKDIR /app/backend
 EXPOSE 7860
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
+CMD ["sh", "-c", "uvicorn app.orchestration.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1"]
